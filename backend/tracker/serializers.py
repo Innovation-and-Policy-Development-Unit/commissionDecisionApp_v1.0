@@ -946,6 +946,10 @@ class SubmissionDetailSerializer(serializers.ModelSerializer):
     logged_by = serializers.CharField(source="created_by.username", read_only=True)
     ai_brief_can_review = serializers.SerializerMethodField()
     ai_brief_reviewed_by_name = serializers.SerializerMethodField()
+    ai_brief_author_can_review = serializers.SerializerMethodField()
+    ai_brief_author_reviewed_by_name = serializers.SerializerMethodField()
+    ai_brief_author_review_required = serializers.SerializerMethodField()
+    ai_brief_can_generate = serializers.SerializerMethodField()
     assigned_to_name = serializers.SerializerMethodField()
     allocated_to_label = serializers.SerializerMethodField()
     stage_display_label = serializers.SerializerMethodField()
@@ -1088,6 +1092,44 @@ class SubmissionDetailSerializer(serializers.ModelSerializer):
     def get_ai_brief_reviewed_by_name(self, obj):
         user = obj.ai_brief_reviewed_by
         return (user.get_full_name() or user.username) if user else ""
+
+    def _request_user(self):
+        request = self.context.get("request")
+        user = getattr(request, "user", None)
+        if not user or user.is_anonymous:
+            return None
+        return user
+
+    def get_ai_brief_author_can_review(self, obj):
+        from .brief_review import AUTHOR, author_gate_applies, can_review_brief
+
+        user = self._request_user()
+        if user is None or not author_gate_applies(obj):
+            return False
+        return can_review_brief(user, obj, AUTHOR)
+
+    def get_ai_brief_author_reviewed_by_name(self, obj):
+        user = obj.ai_brief_author_reviewed_by
+        return (user.get_full_name() or user.username) if user else ""
+
+    def get_ai_brief_author_review_required(self, obj):
+        """True while this paper still needs the drafter's sign-off to be submitted.
+
+        Drives the disabled Submit button, so the button cannot disagree with the
+        server about whether the paper may go.
+        """
+        from .brief_review import AUTHOR, author_draft_stages, author_gate_applies
+        from .brief_review import blocker as brief_blocker
+
+        if not author_gate_applies(obj) or obj.current_stage not in author_draft_stages():
+            return False
+        return bool(brief_blocker(obj, AUTHOR))
+
+    def get_ai_brief_can_generate(self, obj):
+        from .brief_review import can_generate_brief
+
+        user = self._request_user()
+        return False if user is None else can_generate_brief(user, obj)
 
     def get_assigned_to_name(self, obj):
         return obj.assigned_to.get_full_name() or obj.assigned_to.username if obj.assigned_to else None
@@ -1238,6 +1280,12 @@ class SubmissionDetailSerializer(serializers.ModelSerializer):
             "ai_brief_edited",
             "ai_brief_can_review",
             "ai_brief_reviewed_by_name",
+            "ai_brief_author_reviewed_at",
+            "ai_brief_author_edited",
+            "ai_brief_author_can_review",
+            "ai_brief_author_reviewed_by_name",
+            "ai_brief_author_review_required",
+            "ai_brief_can_generate",
             "ai_quality_score",
             "ai_quality_explanation",
             "ai_quality_dimensions",
@@ -1282,6 +1330,8 @@ class SubmissionDetailSerializer(serializers.ModelSerializer):
             "ai_brief_generated_at",
             "ai_brief_reviewed_at",
             "ai_brief_edited",
+            "ai_brief_author_reviewed_at",
+            "ai_brief_author_edited",
             "ai_quality_score",
             "ai_quality_explanation",
             "ai_quality_dimensions",

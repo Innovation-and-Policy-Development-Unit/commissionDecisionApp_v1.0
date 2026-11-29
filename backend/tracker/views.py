@@ -2433,6 +2433,32 @@ class SubmissionViewSet(viewsets.ModelViewSet):
         ):
             target = WorkflowStage.SECRETARY_REVIEW
 
+        # ── The drafter signs off the AI brief before the paper is submitted ──────
+        # An OPSC-authored paper (VIPAM, CSU, Compliance, HR Unit, ODU) climbs its own
+        # ladder and never passes through Under Assessment, so the unit gate below
+        # never sees it. The officer who wrote it generates the brief, reads it and
+        # confirms it before it goes for review — whoever reviews it, and the
+        # Commission after them, reads that same brief. Ministry-lodged papers are
+        # exempt: their drafter is never shown the brief at all.
+        from .brief_review import AUTHOR as _BRIEF_AUTHOR, author_draft_stages
+        from .brief_review import blocker as brief_blocker
+
+        _author_submit_targets = {
+            WorkflowStage.PENDING_SENIOR_REVIEW,
+            WorkflowStage.PENDING_PRINCIPAL_REVIEW,
+            WorkflowStage.PENDING_MANAGER_APPROVAL,
+            WorkflowStage.PENDING_SECRETARY_APPROVAL,
+            WorkflowStage.SUBMITTED,
+        }
+        if prev in author_draft_stages() and target in _author_submit_targets:
+            brief_msg = brief_blocker(submission, _BRIEF_AUTHOR)
+            if brief_msg:
+                return Response(
+                    {"detail": brief_msg, "brief_review_required": True,
+                     "brief_review_stage": _BRIEF_AUTHOR},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
         # ── The package must be complete before a ministry paper goes to PSC ──
         # Every required document uploaded, the digitized form filled in, and a package
         # validation run that came back clean. No acknowledge_gaps override: these are
@@ -2513,13 +2539,15 @@ class SubmissionViewSet(viewsets.ModelViewSet):
             )
 
         # ── The responsible unit signs off the AI brief before the paper leaves it ──
+        # Two hand-offs put a paper in front of the Secretary: the assessing officer's
+        # route (Under Assessment) and an internal paper's unit Manager approving it.
         if (
-            prev == WorkflowStage.UNDER_ASSESSMENT
+            prev in {WorkflowStage.UNDER_ASSESSMENT, WorkflowStage.PENDING_MANAGER_APPROVAL}
             and target == WorkflowStage.PENDING_SECRETARY_APPROVAL
         ):
-            from .brief_review import blocker as brief_blocker
+            from .brief_review import blocker as unit_brief_blocker
 
-            brief_msg = brief_blocker(submission)
+            brief_msg = unit_brief_blocker(submission)
             if brief_msg:
                 return Response(
                     {"detail": brief_msg, "brief_review_required": True},
@@ -3291,36 +3319,77 @@ class SubmissionViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["post"], url_path="generate-brief")
     def generate_brief(self, request, pk=None):
-        """Queue AI executive brief generation for Secretariat review."""
+        """Queue AI executive brief generation.
+
+        The Secretariat regenerates a brief on any paper. The drafter of an
+        OPSC-internal paper also generates one on their own paper while it is still
+        theirs to send — that button is where their sign-off starts, so it does not
+        depend on the Secretariat's Regenerate AI Brief permission.
+        """
+        from .brief_review import (
+            author_gate_applies, can_generate_brief, clear_review,
+        )
         from .tasks import queue_submission_brief
-        from .rbac import rbac_user_can_regenerate_ai_brief
 
         submission = self.get_object()
 
-        if not rbac_user_can_regenerate_ai_brief(request.user):
+        if not can_generate_brief(request.user, submission):
             raise PermissionDenied(
-                "Only users with the Regenerate AI Brief permission can request an executive brief."
+                "Only users with the Regenerate AI Brief permission, or the officer who "
+                "drafted this paper while it is still with them, can request an "
+                "executive brief."
             )
 
         submission.ai_brief_processed = False
         submission.ai_brief_summary = ""
-        submission.save(update_fields=["ai_brief_processed", "ai_brief_summary", "updated_at"])
-        queue_submission_brief(submission.id, force=True, sync_fallback=False)
-        return Response(SubmissionDetailSerializer(submission).data)
+        # The old text is gone, so neither reader has read what is coming.
+        submission.save(update_fields=[
+            "ai_brief_processed", "ai_brief_summary", "updated_at",
+            *clear_review(submission),
+        ])
+        # A paper the author gate holds must not wait on an unreachable worker.
+        queue_submission_brief(
+            submission.id, force=True, sync_fallback=False,
+            mark_failed_if_unavailable=author_gate_applies(submission),
+        )
+        return Response(SubmissionDetailSerializer(
+            submission, context=self.get_serializer_context()).data)
 
     @action(detail=True, methods=["post"], url_path="review-brief")
     def review_brief(self, request, pk=None):
-        """The responsible unit confirms (and may correct) the AI brief.
+        """A reader confirms (and may correct) the AI brief.
 
-        Body: { summary? } — corrected text; omit to confirm as written.
+        Body: { summary?, stage? }
+          summary — corrected text; omit to confirm as written.
+          stage   — "author" for the drafter's sign-off before the paper is submitted,
+                    "unit" (the default) for the responsible unit's sign-off before it
+                    leaves the unit for the Secretary.
         """
         from .audit import log_action as _log
-        from .brief_review import can_review_brief, confirm, has_reviewable_brief
+        from .brief_review import (
+            AUTHOR, UNIT, author_gate_applies, can_review_brief, confirm,
+            has_reviewable_brief,
+        )
         from .models import AuditLog as _AL
 
         submission = self.get_object()
-        if not can_review_brief(request.user, submission):
+        stage = (request.data.get("stage") or UNIT).strip().lower()
+        if stage not in (AUTHOR, UNIT):
+            return Response(
+                {"detail": 'stage must be "author" or "unit".'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if stage == AUTHOR and not author_gate_applies(submission):
+            return Response(
+                {"detail": "This paper has no drafter sign-off: only papers OPSC "
+                           "itself authored carry one."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if not can_review_brief(request.user, submission, stage):
             raise PermissionDenied(
+                "Only the officer who drafted this paper, the officer it is allocated "
+                "to, or the unit Manager can review its AI brief."
+                if stage == AUTHOR else
                 "Only the officer this paper is allocated to, or the unit Manager, "
                 "can review its AI brief."
             )
@@ -3329,12 +3398,15 @@ class SubmissionViewSet(viewsets.ModelViewSet):
                 {"detail": "There is no AI brief to review yet."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        confirm(submission, request.user, text=request.data.get("summary"))
+        confirm(submission, request.user, text=request.data.get("summary"), stage=stage)
+        _edited = (submission.ai_brief_author_edited if stage == AUTHOR
+                   else submission.ai_brief_edited)
         _log(request, _AL.Action.UPDATE,
              resource_type="Submission", resource_id=submission.id,
              resource_label=submission.reference_number,
-             description="AI brief reviewed by the responsible unit"
-                         + (" (edited)" if submission.ai_brief_edited else ""))
+             description=("AI brief reviewed by the drafter" if stage == AUTHOR
+                          else "AI brief reviewed by the responsible unit")
+                         + (" (edited)" if _edited else ""))
         invalidate_submission(submission.id)
         return Response(SubmissionDetailSerializer(
             submission, context=self.get_serializer_context()).data)
@@ -4334,9 +4406,15 @@ class SubmissionViewSet(viewsets.ModelViewSet):
             submission_quality_needs_refresh,
         )
 
+        from .brief_review import author_draft_stages
+
         profile = _profile(request.user)
         if profile.role in {Role.PSC_SECRETARY, Role.SENIOR_ADMIN_OFFICER, Role.PSC_ADMIN}:
-            if submission_brief_needs_refresh(submission):
+            # Never generate behind the drafter's back while the paper is still theirs:
+            # the brief they confirm has to be one they asked for, on a package they
+            # finished. They press Generate; see brief_review.can_generate_brief.
+            _still_drafting = submission.current_stage in author_draft_stages()
+            if not _still_drafting and submission_brief_needs_refresh(submission):
                 queue_submission_brief(submission.id, sync_fallback=False)
         if (
             submission.current_stage in QUALITY_SCORE_STAGES

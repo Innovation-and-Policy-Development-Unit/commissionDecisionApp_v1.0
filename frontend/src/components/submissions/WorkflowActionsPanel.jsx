@@ -682,11 +682,23 @@ export default function WorkflowActionsPanel({
       text: `${checklistDoneCount} of ${checklistTotalCount} required documents complete`,
     })
   }
-  // The server decides what stops a ministry paper going to PSC; list every reason
-  // here rather than leaving the reader to guess from one disabled button.
+  // The server decides what stops a paper being submitted; list every reason here
+  // rather than leaving the reader to guess from one disabled button.
   submitBlockers.forEach(blocker => {
     statusItems.push({ Icon: AlertCircle, tone: 'pending', text: blocker.message })
   })
+
+  // The drafter's AI-brief sign-off stops every "submit for review" hand-off, not just
+  // the ministry Submit button — an OPSC-authored paper is submitted up its own ladder.
+  // Mirrors the gate in views.transition / submit_gate.brief_blocker.
+  const briefBlocker = submitBlockers.find(b => b.code === 'brief_not_confirmed')
+  const BRIEF_GATED_TARGETS = new Set([
+    'submitted',
+    'pending_senior_review',
+    'pending_principal_review',
+    'pending_manager_approval',
+    'pending_secretary_approval',
+  ])
 
   // Filter to only actions the current user is allowed to perform
   const visibleActions = stageActions
@@ -701,13 +713,17 @@ export default function WorkflowActionsPanel({
       if (action.internalOnly && ministryOrigin) return false
       return !!resolveTarget(action, allowed)
     })
-    .map(action => ({
+    .map(action => {
+      const resolvedTarget = resolveTarget(action, allowed) ?? action.transitionTo
+      return {
       ...action,
-      transitionTo: resolveTarget(action, allowed) ?? action.transitionTo,
+      transitionTo: resolvedTarget,
       // With the DG-approval route open, the paper route is the fallback.
       Icon: action.icon,
       disabledReason: (action.id === 'submit_to_psc_ministry' && submitBlockers.length > 0)
         ? submitBlockers[0].message
+        : (briefBlocker && BRIEF_GATED_TARGETS.has(resolvedTarget))
+        ? briefBlocker.message
         : awaitingAssignedReview
         ? 'Waiting for the assigned principal to complete their review and submit it back to you.'
         : (action.requiresChecklistComplete && !checklistComplete)
@@ -715,7 +731,8 @@ export default function WorkflowActionsPanel({
         : (action.requiresAgendaPlacement && !submission?.on_commission_agenda)
         ? 'Not yet scheduled — use Meetings → Sitting Workspace to place this submission on a meeting’s agenda first.'
         : null,
-    }))
+      }
+    })
 
   if (visibleActions.length === 0) return null
 

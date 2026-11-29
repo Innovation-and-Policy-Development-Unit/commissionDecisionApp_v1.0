@@ -835,7 +835,16 @@ Output valid JSON only (no markdown fences):
 
 
 def compute_submission_ai_context_key(submission) -> str:
-    """Stable fingerprint — only changes when stage, documents, or checklist meaningfully change."""
+    """Stable fingerprint — only changes when the paper itself meaningfully changes.
+
+    The workflow stage is deliberately NOT part of this. A paper moving from Draft to
+    Submitted is the same paper with the same documents, so treating the move as a
+    change made every brief look stale the moment it travelled: the next viewer
+    regenerated it and brief_review.clear_review wiped a sign-off that was still
+    valid — which would make the drafter's pre-submission confirmation pointless.
+    Everything that does alter what the brief says (documents, checklist, form type,
+    validation outcome) is still here.
+    """
     import hashlib
 
     from django.db.models import Count, Max
@@ -850,7 +859,6 @@ def compute_submission_ai_context_key(submission) -> str:
     cl_total = cl.count()
     cl_present = cl.filter(is_present=True).count()
     parts = [
-        submission.current_stage or "",
         str(doc_stats["n"] or 0),
         doc_stats["latest"].isoformat() if doc_stats["latest"] else "",
         f"{cl_present}/{cl_total}",
@@ -894,8 +902,22 @@ def queue_submission_brief(
     *,
     force: bool = False,
     sync_fallback: bool = False,
+    mark_failed_if_unavailable: bool = False,
 ) -> None:
-    """Queue via Celery when possible; sync only when explicitly requested (dev fallback)."""
+    """Queue via Celery when possible; sync only when explicitly requested (dev fallback).
+
+    ``mark_failed_if_unavailable`` records a failure on the submission when the queue
+    cannot be reached. Callers whose paper is held behind the brief pass it, so an
+    unreachable worker becomes a readable "could not be generated" the gate lets
+    through, rather than a paper stuck waiting for a brief that will never arrive.
+    """
+    from django.utils import timezone
+
+    from .models import Submission
+
+    # Stamp the request before queueing: this is what tells brief_review the difference
+    # between "a brief is being written" and "nobody ever asked for one".
+    Submission.objects.filter(id=submission_id).update(ai_brief_requested_at=timezone.now())
     try:
         generate_submission_brief.delay(submission_id, force=force)
         return
@@ -906,6 +928,15 @@ def queue_submission_brief(
                 submission_id,
                 exc,
             )
+            if mark_failed_if_unavailable:
+                submission = Submission.objects.filter(id=submission_id).first()
+                if submission is not None:
+                    _mark_submission_brief_failed(
+                        submission,
+                        "AI brief could not be generated: the background worker is not "
+                        "reachable, so nothing was queued. Try Generate again in a few "
+                        "minutes, or ask an administrator to check the worker.",
+                    )
             return
         app_log.warning(
             "BRIEF_QUEUE_FALLBACK | Submission %s | running sync: %s",

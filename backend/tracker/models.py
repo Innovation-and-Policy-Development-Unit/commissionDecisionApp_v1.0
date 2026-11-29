@@ -2230,6 +2230,11 @@ class Submission(models.Model):
         help_text="True once the latest brief generation completed.",
     )
     ai_brief_generated_at = models.DateTimeField(null=True, blank=True)
+    ai_brief_requested_at = models.DateTimeField(
+        null=True, blank=True,
+        help_text="When a brief was last queued for this paper. Null means none was "
+                  "ever asked for, which is not the same as one still being written.",
+    )
     ai_brief_context_key = models.CharField(
         max_length=64,
         blank=True,
@@ -2330,6 +2335,19 @@ class Submission(models.Model):
     ai_brief_edited = models.BooleanField(
         default=False,
         help_text="True when the reviewer changed the AI text before confirming it.",
+    )
+    # ── The drafter's own sign-off, before the paper leaves their desk ───────
+    # Separate from the responsible unit's sign-off above: the officer who wrote an
+    # OPSC-internal paper confirms the brief before submitting it for review, and the
+    # unit that later assesses it confirms again. Two readers, two records.
+    ai_brief_author_reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True,
+        on_delete=models.SET_NULL, related_name="ai_briefs_author_reviewed",
+    )
+    ai_brief_author_reviewed_at = models.DateTimeField(null=True, blank=True)
+    ai_brief_author_edited = models.BooleanField(
+        default=False,
+        help_text="True when the drafter changed the AI text before confirming it.",
     )
     ai_package_signature = models.CharField(
         max_length=64,
