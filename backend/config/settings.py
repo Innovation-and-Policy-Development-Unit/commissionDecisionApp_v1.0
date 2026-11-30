@@ -246,6 +246,14 @@ SPECTACULAR_SETTINGS = {
     'DESCRIPTION': 'Submission & Commission Decision Management System — REST API',
     'VERSION': '1.0.0',
     'SERVE_INCLUDE_SCHEMA': False,
+    # drf-spectacular's own default here is AllowAny, which left /api/schema/,
+    # /api/docs/ and /api/redoc/ readable by anyone — the full description of
+    # every endpoint. The API documentation in TDD s. 3.8 is for OPSC and DCDT,
+    # not the public internet, so the schema and its viewers require an
+    # authenticated administrator. The proxy also denies these three paths
+    # outright (frontend/app-locations.conf), which is what closed the exposure
+    # on 30 November 2026; this is the application-level fix behind it.
+    'SERVE_PERMISSIONS': ['rest_framework.permissions.IsAdminUser'],
     'SWAGGER_UI_DIST': 'SIDECAR',
     'SWAGGER_UI_FAVICON_HREF': 'SIDECAR',
     'REDOC_DIST': 'SIDECAR',
