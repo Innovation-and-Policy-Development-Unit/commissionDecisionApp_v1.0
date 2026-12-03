@@ -87,6 +87,8 @@ A CNAME cannot coexist with other records at the same name, so any old TXT at `_
 
 **Why a dedicated target name:** `_acme-challenge.scdms.ipdu.work` is already used by the ipdu.work cert's Cloudflare automation; sharing it would let the two renewals collide.
 
+The hooks need `curl` and `jq` on the host (`apt-get install jq`).
+
 **Files** (`scripts/tls/`):
 
 | File | Role |

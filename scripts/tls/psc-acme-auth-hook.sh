@@ -23,6 +23,8 @@ DOH="https://1.1.1.1/dns-query"
 log() { echo "$(date -Iseconds) [auth] $*" | tee -a "$LOG" >&2; }
 die() { log "ERROR: $*"; exit 1; }
 
+command -v jq >/dev/null 2>&1 || die "jq is required (apt-get install jq)"
+
 : "${CERTBOT_DOMAIN:?CERTBOT_DOMAIN not set (run via certbot)}"
 : "${CERTBOT_VALIDATION:?CERTBOT_VALIDATION not set (run via certbot)}"
 
