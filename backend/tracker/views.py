@@ -11323,7 +11323,7 @@ class SystemSettingViewSet(CachedReferenceViewSetMixin, viewsets.ModelViewSet):
 
     @action(detail=False, methods=["get"], url_path="smtp-status")
     def smtp_status(self, request):
-        """Non-secret email config summary (Resend or SMTP) for troubleshooting."""
+        """Non-secret SMTP config summary for troubleshooting."""
         from .email_backend import email_config_diagnostics
 
         return Response(email_config_diagnostics())
@@ -11393,7 +11393,7 @@ class SystemSettingViewSet(CachedReferenceViewSetMixin, viewsets.ModelViewSet):
 
     @action(detail=False, methods=["post"], url_path="test-email")
     def test_email(self, request):
-        """Send a test message using Resend or SMTP (whichever is configured)."""
+        """Send a test message through the configured SMTP relay."""
         from django.conf import settings as django_settings
         from django.core.exceptions import ValidationError
         from django.core.mail import send_mail
@@ -11409,46 +11409,6 @@ class SystemSettingViewSet(CachedReferenceViewSetMixin, viewsets.ModelViewSet):
 
         from .email_backend import email_config_diagnostics
         from .email_templates import get_from_email
-        from .resend_backend import format_resend_error, uses_resend
-
-        if uses_resend():
-            diag = email_config_diagnostics()
-            from_email = get_from_email()
-            subject = "Commission Decision App — Resend test"
-            html = (
-                "<p>This is a test email from the <strong>Commission Decision App</strong> "
-                "via <a href=\"https://resend.com\">Resend</a>.</p>"
-                f"<p>From: {from_email}</p>"
-            )
-            try:
-                send_mail(
-                    subject,
-                    "This is a test email from the Commission Decision App (Resend).",
-                    from_email,
-                    [to],
-                    fail_silently=False,
-                    html_message=html,
-                )
-            except Exception as exc:
-                return Response(
-                    {
-                        "detail": f"Failed to send test email: {format_resend_error(exc)}",
-                        **diag,
-                    },
-                    status=status.HTTP_502_BAD_GATEWAY,
-                )
-            from .audit import log_action as _log
-            from .models import AuditLog as _AL
-
-            _log(
-                request,
-                _AL.Action.SETTINGS,
-                resource_type="SystemSetting",
-                description=f"Resend test email sent to {to}",
-                extra_data={"to": to, "provider": "resend"},
-            )
-            return Response({"detail": f"Test email sent to {to} via Resend.", **diag})
-
         from .email_backend import (
             _normalize_password,
             format_smtp_error,
@@ -11491,8 +11451,8 @@ class SystemSettingViewSet(CachedReferenceViewSetMixin, viewsets.ModelViewSet):
             return Response(
                 {
                     "detail": (
-                        "SMTP password is not configured. Paste your SMTP2GO (or provider) password "
-                        "in SMTP Password, click Save Changes, then send the test again."
+                        "SMTP password is not configured. Paste the SMTP key from your mail provider (Brevo: SMTP & API → SMTP keys) "
+                        "in SMTP Password, then send the test again."
                     ),
                     **diag,
                 },
@@ -12080,7 +12040,10 @@ class BackupViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         for row in rows:
-            if not isinstance(row, dict) or not {"model", "pk", "fields"} <= row.keys():
+            # "pk" is optional: backups are written with --natural-primary, which
+            # makes Django omit it for models that define a natural key
+            # (e.g. auth.Group), and loaddata resolves those rows by natural key.
+            if not isinstance(row, dict) or not {"model", "fields"} <= row.keys():
                 return Response(
                     {"detail": "Backup content is not a valid Django fixture."},
                     status=status.HTTP_400_BAD_REQUEST,
