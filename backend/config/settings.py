@@ -246,6 +246,14 @@ SPECTACULAR_SETTINGS = {
     'DESCRIPTION': 'Submission & Commission Decision Management System — REST API',
     'VERSION': '1.0.0',
     'SERVE_INCLUDE_SCHEMA': False,
+    # drf-spectacular's own default here is AllowAny, which left /api/schema/,
+    # /api/docs/ and /api/redoc/ readable by anyone — the full description of
+    # every endpoint. The API documentation in TDD s. 3.8 is for OPSC and DCDT,
+    # not the public internet, so the schema and its viewers require an
+    # authenticated administrator. The proxy also denies these three paths
+    # outright (frontend/app-locations.conf), which is what closed the exposure
+    # on 30 November 2026; this is the application-level fix behind it.
+    'SERVE_PERMISSIONS': ['rest_framework.permissions.IsAdminUser'],
     'SWAGGER_UI_DIST': 'SIDECAR',
     'SWAGGER_UI_FAVICON_HREF': 'SIDECAR',
     'REDOC_DIST': 'SIDECAR',
@@ -443,7 +451,7 @@ CSRF_TRUSTED_ORIGINS = list(CORS_ALLOWED_ORIGINS)
 # entered under Administration → System config, or via the SMTP_* variables.
 # Production relays through Brevo — see docs/email-brevo.md.
 EMAIL_BACKEND = os.getenv('EMAIL_BACKEND', 'tracker.email_backend.DynamicEmailBackend')
-DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'PSC Tracker <noreply@opsc-scdms.org>')
+DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'PSC Tracker <noreply@scdms.psc.gov.vu>')
 
 # SMTP defaults (overridden by .env; DynamicEmailBackend also reads SMTP_* env first)
 EMAIL_HOST = os.getenv('EMAIL_HOST', os.getenv('SMTP_HOST', 'localhost'))

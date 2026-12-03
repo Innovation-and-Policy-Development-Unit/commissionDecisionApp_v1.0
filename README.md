@@ -1,6 +1,8 @@
 # SCDMS — Submission & Commission Decision Management System
 
-A full-stack web application for the **Public Service Commission (PSC) of Vanuatu** that manages the complete lifecycle of personnel and organisational decisions: ministry submission → PSC intake and assessment → OPSC unit checklist review → Commission sitting → formal minutes and Commission decision → post-decision task allocation and implementation tracking. It also runs the Commission's agenda/minutes process end-to-end, an organisational-restructure (ODU) and Task Force (IPDU) board-paper pipeline, travel and compliance forms, and a full BI/reporting layer.
+A full-stack web application for the **Public Service Commission (PSC) of Vanuatu** that manages the complete lifecycle of personnel and organisational decisions: ministry submission → DG approval → PSC intake (Secretary first, then the responsible OPSC unit) → unit checklist review and assessment → Commission sitting → formal minutes and Commission decision → decision letter → post-decision task allocation and implementation tracking.
+
+It also runs the Commission's agenda and minutes process end to end (including flying agenda items, live outcomes and a Commissioner minute-review tracker), ODU, IPDU and VIPAM paper pipelines, travel and compliance forms, AI assistance with built-in privacy controls, staff chat, encrypted cloud backups, and a full BI/reporting layer.
 
 ---
 
@@ -10,18 +12,23 @@ A full-stack web application for the **Public Service Commission (PSC) of Vanuat
 2. [Architecture Overview](#architecture-overview)
 3. [Project Structure](#project-structure)
 4. [Feature Tour](#feature-tour)
-5. [User Roles](#user-roles)
-6. [Submission Workflow Stages](#submission-workflow-stages)
-7. [Commission Agenda & Minutes Workflow](#commission-agenda--minutes-workflow)
-8. [Authentication & Security](#authentication--security)
-9. [Data Model](#data-model)
-10. [API Reference](#api-reference)
-11. [Dynamic Form Builder](#dynamic-form-builder)
-12. [Environment Variables](#environment-variables)
-13. [Running with Docker](#running-with-docker)
-14. [Development Setup](#development-setup)
-15. [Database Migrations](#database-migrations)
-16. [Frontend Routes](#frontend-routes)
+5. [AI Features & Data Privacy](#ai-features--data-privacy)
+6. [User Roles](#user-roles)
+7. [Submission Workflow Stages](#submission-workflow-stages)
+8. [Commission Agenda & Minutes Workflow](#commission-agenda--minutes-workflow)
+9. [Authentication & Security](#authentication--security)
+10. [Email (Brevo SMTP)](#email-brevo-smtp)
+11. [Backups](#backups)
+12. [Data Model](#data-model)
+13. [API Reference](#api-reference)
+14. [Dynamic Form Builder](#dynamic-form-builder)
+15. [Environment Variables](#environment-variables)
+16. [Running with Docker](#running-with-docker)
+17. [Development Setup](#development-setup)
+18. [Management Commands](#management-commands)
+19. [Database Migrations](#database-migrations)
+20. [Frontend Routes](#frontend-routes)
+21. [Further Documentation](#further-documentation)
 
 ---
 
@@ -29,28 +36,33 @@ A full-stack web application for the **Public Service Commission (PSC) of Vanuat
 
 | Layer | Technology |
 |---|---|
-| Backend framework | Django `>=5.0,<7` (currently resolves to 6.0) + Django REST Framework `>=3.14` |
-| Frontend framework | React 18.2 + Vite 5 |
+| Backend framework | Django `>=5.0,<7` + Django REST Framework `>=3.14` |
+| App server | Gunicorn with Uvicorn workers (ASGI) |
+| Real-time | Django Channels 4 + channels-redis (WebSockets for chat and submission presence) |
+| Frontend framework | React 18.2 + Vite 6 + React Router 7 + TanStack Query 5 |
+| PWA | vite-plugin-pwa (checks for new versions regularly; deferred updates apply at sign-out) |
 | Database | PostgreSQL 16 |
 | Cache / broker | Redis 7 (Celery broker/result backend on db 0, Django cache on db 1) |
-| Task queue | Celery `>=5.3,<6` + django-celery-beat (DB-backed schedule) |
+| Task queue | Celery `>=5.3,<5.6` (kept below 5.6 for redis-py 4.6.0) + django-celery-beat (DB-backed schedule) |
 | Container runtime | Docker + Docker Compose |
-| Authentication | JWT (djangorestframework-simplejwt) + TOTP 2FA (pyotp) + session PIN + brute-force lockout (django-axes) |
-| Styling | Tailwind CSS 3 |
+| Authentication | JWT (simplejwt) in HttpOnly cookies + emailed one-time login code + optional TOTP (pyotp) + session PIN + brute-force lockout (django-axes, django-ratelimit) |
+| Styling | Tailwind CSS 3, theme tokens with eight appearance presets |
 | Charts | Recharts |
-| Calendar | FullCalendar |
-| Document annotation / signing | Fabric.js + PDF.js + react-cropper |
-| Rich text | Tiptap |
-| PDF generation | WeasyPrint + Jinja2, jsPDF for client-side exports |
-| AI features | Google Gemini (`google-genai`), with an OpenAI-compatible fallback path |
-| Report/notebook generation | pandas, Jupyter/nbclient, Quarto, Typst |
+| Calendar | FullCalendar 6 |
+| Document annotation / signing | Fabric.js 7 + PDF.js 6 + react-cropper |
+| Rich text | TipTap 3 |
+| PDF generation | WeasyPrint + Jinja2 (Carlito font for all PDF exports) |
+| AI features | Google Gemini (`google-genai`) through a single client with privacy masking; OpenAI Whisper for meeting audio transcription |
+| Report/notebook generation | pandas, Jupyter/nbclient, Quarto, python-pptx |
 | OCR / PDF processing | PyMuPDF, pypdf, pytesseract |
-| Transactional email | SMTP relay via Brevo (prod) / Mailpit (dev SMTP catcher) |
+| Transactional email | Plain SMTP via `DynamicEmailBackend`: **Brevo** relay in production, Mailpit catcher in development |
+| Cloud backups | Google Drive and MEGA, encrypted on the server before upload (`cryptography` / Fernet) |
 | Web push | pywebpush |
 | API schema | drf-spectacular (OpenAPI 3) |
-| Security tooling | bandit, pip-audit, nh3 (HTML sanitization) |
+| Health checks | django-health-check (`/health/` for containers, `/api/health/` public probe) |
+| Security tooling | bandit, pip-audit (weekly scheduled scan), nh3 + DOMPurify (HTML sanitisation), python-magic (upload content-type checks) |
 | i18n | i18next / react-i18next (English, French, Bislama) |
-| Monitoring | Sentry (optional) |
+| Monitoring | Sentry (optional), structured JSON logging |
 
 ---
 
@@ -58,38 +70,41 @@ A full-stack web application for the **Public Service Commission (PSC) of Vanuat
 
 ```
                         ┌─────────────────────────────────┐
-                        │           Browser / Client       │
+                        │           Browser / PWA          │
                         │   React 18  ·  Vite  ·  Tailwind │
                         └────────────────┬────────────────┘
-                                         │ HTTPS
+                                         │ HTTPS + WSS
                         ┌────────────────▼────────────────┐
                         │         Nginx (web service)      │
-                        │   Serves React build + proxies   │
-                        │   /api/* → Django backend        │
+                        │  Serves React build, strict CSP, │
+                        │  proxies /api/* and /ws/*        │
                         └────────────────┬────────────────┘
                                          │ HTTP (internal)
                 ┌────────────────────────▼─────────────────────────┐
-                │                Django / DRF (backend)             │
-                │  JWT auth · RBAC · Workflow engine · REST API     │
+                │      Django / DRF / Channels (backend, ASGI)      │
+                │  JWT-cookie auth · RBAC · Workflow engine · API   │
+                │  WebSockets: chat, submission presence            │
                 └──────┬─────────────────────┬──────────────────────┘
                        │                     │
           ┌────────────▼────────┐   ┌────────▼──────────┐
           │   PostgreSQL 16     │   │     Redis 7        │
-          │   Primary data store│   │  Celery broker +   │
-          └─────────────────────┘   │  result backend    │
+          │   Primary data store│   │  Celery broker,    │
+          └─────────────────────┘   │  cache, channels   │
                                     └────────┬───────────┘
                                ┌─────────────▼──────────────┐
                                │  Celery Worker + Beat       │
-                               │  Background jobs, scheduled │
-                               │  tasks, AI feedback, backup │
-                               └────────────────────────────┘
+                               │  AI jobs, email, reminders, │
+                               │  backups, security scans    │
+                               └─────────────┬──────────────┘
+                                             │ outbound only
+                       Gemini · Whisper · Brevo SMTP · Google Drive · MEGA
 ```
 
-**Network segmentation** (`docker-compose.yml`): two isolated bridge networks. `internal` carries `db` and `redis` and is marked `internal: true` — **no outbound internet access at all**, even if a container on it were compromised. `app` carries `web` ↔ `backend` and gives `celery_worker` its only outbound path (needed for Gemini API calls). Only `web` is published to the host.
+**Network segmentation** (`docker-compose.yml`): two isolated bridge networks. `internal` carries `db` and `redis` and is marked `internal: true` — no outbound internet access, even if a container on it were compromised. `app` carries `web` ↔ `backend` and gives `celery_worker` its outbound path (AI providers, SMTP relay, cloud backup). Only `web` is published to the host.
 
-**Production overlay** (`docker-compose.prod.yml`, `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`): adds TLS termination on `web` (certificates renewed on the host via `certbot` + DNS-01, mounted read-only). `web` is reachable directly on the LAN/government network at `scdms.psc.gov.vu` — no Cloudflare Tunnel or public port-forward involved.
+**Production overlay** (`docker-compose.prod.yml`): adds TLS on `web` (Let's Encrypt certificates issued on the host with `certbot` + DNS-01, mounted read-only), switches nginx to `frontend/nginx-docker-ssl.conf` (production domain: `scdms.psc.gov.vu`), and forces `AUTO_SEED=0` so production never reseeds demo data. nginx logs request timings (`docs/request-timing.md`).
 
-**Before rebuilding the `backend` image for a deploy**, run `sh scripts/sync-locale-bundles.sh` from the repo root. The backend's Docker build context is `./backend` only, so it can't see `frontend/src/i18n/locales/` at build time — `backend/tracker/i18n_utils.py` falls back to the `backend/locale_bundles/` copy instead, and nothing regenerates that copy automatically. Skip this step and any UI text added or changed since the last sync silently won't reach production (this drifted for over five weeks before being caught).
+**Locale bundles**: the backend's Docker build context is `./backend` only, so it can't see `frontend/src/i18n/locales/`. `backend/tracker/i18n_utils.py` reads the `backend/locale_bundles/` copy instead. `scripts/deploy.sh` regenerates it via `scripts/sync-locale-bundles.sh`; if you rebuild by hand, run that script first and commit the result, or new UI text won't reach server-generated content.
 
 ---
 
@@ -101,44 +116,48 @@ A full-stack web application for the **Public Service Commission (PSC) of Vanuat
 backend/
 ├── config/
 │   ├── settings.py          # Django settings (12-factor, env-driven)
-│   ├── urls.py              # Root URL conf — mounts /api/ and /admin/
+│   ├── urls.py              # Root URL conf — /api/, /admin/, /health/, /api/health/
+│   ├── asgi.py / routing.py # ASGI app + WebSocket routes (ws/chat/, ws/submissions/<id>/presence/)
 │   ├── celery.py            # Celery app init and task autodiscovery
-│   ├── wsgi.py / asgi.py
-├── tracker/                 # Main application — 90 models, ~4,700 lines in models.py alone
+├── tracker/                 # Main application — ~106 models
 │   ├── models.py            # All models + shared workflow enums
-│   ├── serializers.py       # DRF serializers
-│   ├── views.py             # ViewSets and function-based views (the largest file — 13k+ lines)
-│   ├── urls.py               # Router registrations and manual URL patterns
-│   ├── transitions.py       # Submission workflow state-machine: allowed transitions per role
-│   ├── rbac.py               # Role-Based Access Control helper functions
-│   ├── auth.py                # Custom authentication classes, PIN handling
-│   ├── decision_allocation.py # Post-signing: advance submission stages, allocate CommissionTasks
-│   ├── agenda_carryover.py    # Auto-routes late-ready submissions to the next eligible sitting
-│   ├── agenda_sections.py     # 15 numbered agenda categories
-│   ├── minute_intake.py       # Per-agenda-item minute drafting, seeded from live discussion notes
-│   ├── minutes_access.py      # Server-side redaction of minutes content by OPSC unit
-│   ├── subway_map.py          # Collapses 34 granular stages into 5 ministry-facing "stations"
-│   ├── integrity_sweep.py     # Daily rule-based sweep flagging structurally invalid submissions
-│   ├── mentions.py            # @mention parsing + RBAC-aware notification fan-out
-│   ├── opsc_access.py         # Ministry-side vs. OPSC-internal visibility rules
-│   ├── odu_checklist_rules.py / odu_checklist_prefill.py   # ODU restructure checklist logic
-│   ├── ipdu_rules.py          # IPDU Task Force / Allowance board-paper routing
-│   ├── travel_forms.py / travel_letter.py / travel_signatures.py  # PSC 4.4/4.5/4.6 travel forms
-│   ├── compliance_forms.py    # OPSC-internal COMP-* compliance submission types
-│   ├── intelligence_views.py / smart_report_views.py / report_template_views.py  # BI/reporting layer
+│   ├── serializers.py / views.py / views_internal.py / urls.py
+│   ├── transitions.py       # Submission workflow state machine: allowed transitions per role
+│   ├── intake_routing.py    # Ministry papers go to the Secretary first, then the unit Manager
+│   ├── submit_gate.py       # What blocks HR from submitting (documents, form, fresh clean validation)
+│   ├── recall_window.py     # 24-hour ministry recall window
+│   ├── duplicate_check.py   # Flags possible repeat submissions for the same officer
+│   ├── dg_approval.py / dg_approval_views.py  # DG approves a paper via a single-use emailed link
+│   ├── decision_disclosure.py # No decision reaches a ministry before its letter does
+│   ├── decision_allocation.py / task_progress.py / action_officer.py  # Post-decision tasks
+│   ├── flying_agenda.py     # Extra matters raised during a sitting
+│   ├── agenda_document.py / agenda_sections.py / agenda_carryover.py / pack_split.py / sitting_pack.py
+│   ├── minute_intake.py / minute_attendance.py / minutes_review.py / minutes_commissioner_review.py / minutes_pdf.py
+│   ├── minutes_access.py    # Server-side redaction of minutes content by OPSC unit
+│   ├── brief_review.py      # AI brief sign-off by the responsible unit
+│   ├── odu_checklist_rules.py / odu_checklist_prefill.py / odu_consolidation.py / odu_paper_gate.py
+│   ├── ipdu_rules.py / hr_internal.py / compliance_forms.py
+│   ├── travel_forms.py / travel_letter.py / travel_signatures.py
+│   ├── holidays.py          # Vanuatu public holidays incl. in-lieu days; single source for working-day maths
+│   ├── chat_views.py / chat_consumers.py / submission_presence*.py / ws_auth.py  # Real-time features
+│   ├── appearance_views.py  # Per-user and organisation appearance settings
+│   ├── ai/                  # All AI features, the Gemini client and the privacy layer (see below)
+│   ├── backup_restore.py / backup_groups.py / backup_crypto.py / google_drive_backup.py / mega_backup.py
+│   ├── audit.py / audit_integrity.py  # Hash-chained audit log
+│   ├── security_scan.py / file_validation.py / media_access.py / throttles.py / middleware.py
+│   ├── email_backend.py / email_dispatch.py / email_notify.py / email_templates.py / email_scheduler.py
+│   ├── intelligence_views.py / smart_report_views.py / report_template_views.py
 │   ├── automation_views.py / rules_views.py   # "Act" automation engine + "Watch" flag engine
-│   ├── knowledge_guides.py    # Seeded role-based user guides
-│   ├── letters/                # Templated official letters (recruitment, cessation, secondment, allowances, leave payout)
-│   ├── decision_service.py / decision_proof.py  # Tamper-evident, hashed Commission decision snapshots
-│   ├── email_notify.py / email_backend.py / email_templates.py  # In-app + email notification dispatch
-│   ├── tasks.py                # Celery async tasks
-│   ├── logout_scheduler.py     # Celery Beat: session-cap force-logout (5pm/8h trust window)
-│   ├── audit.py                # Audit log helpers
-│   ├── admin.py / apps.py
-│   ├── management/commands/    # seed_tracker, backup_db, purge_expired_data, seed_odu_forms, …
-│   ├── migrations/              # 258 ordered migrations
-│   └── templates/               # HTML email + PDF templates
-├── manage.py / requirements.txt / Dockerfile
+│   ├── integrity_sweep.py / subway_map.py / mentions.py / opsc_access.py / read_only_roles.py
+│   ├── letters/             # Templated official letters
+│   ├── decision_service.py / decision_proof.py  # Tamper-evident, hashed decision snapshots
+│   ├── logout_scheduler.py  # Session-cap force-logout (5 pm / trust window)
+│   ├── tasks.py             # Celery tasks
+│   ├── management/commands/ # See Management Commands
+│   ├── migrations/          # 0001 … 0331
+│   └── templates/           # HTML email + PDF templates
+├── locale_bundles/          # Copy of frontend i18n JSON for server-side rendering
+├── manage.py / requirements.txt / Dockerfile / docker-entrypoint.sh
 ```
 
 ### Frontend (`frontend/`)
@@ -146,31 +165,30 @@ backend/
 ```
 frontend/
 ├── src/
-│   ├── api/client.js         # Axios instance: JWT attach, refresh-and-retry on 401, pagination unwrap
-│   ├── context/
-│   │   ├── AuthContext.jsx    # Session state, login/logout, inactivity-lock timer
-│   │   ├── ToastContext.jsx / ConfirmContext.jsx / ThemeContext.jsx
-│   ├── router/index.jsx       # All ~60 routes, public + protected
+│   ├── api/client.js         # Axios instance: cookie auth (X-Auth-Mode: cookie), refresh-and-retry on 401
+│   ├── context/              # Auth, Chat, Theme (+ appearancePresets), Toast, Confirm
+│   ├── router/index.jsx      # All routes, public + protected
 │   ├── components/
 │   │   ├── auth/RequireAuth.jsx   # Gates: authenticated → not locked → password set → PIN set → in
-│   │   ├── layout/Layout.jsx, Header.jsx, Sidebar.jsx
-│   │   └── shared/                 # DynamicFormRenderer, MultiPageFormRenderer, PageHeader, …
+│   │   ├── layout/                # Layout, Header (settings panel: language, shortcuts, appearance), Sidebar
+│   │   └── shared/                # DynamicFormRenderer, MultiPageFormRenderer, PageHeader, StatCard, skeletons…
 │   ├── pages/
-│   │   ├── auth/       # Login, 2FA, TOTP setup, PIN setup, lock screen, password reset
-│   │   ├── psc/         # Submissions, dashboards, reports, intelligence, knowledge base
-│   │   ├── secretariat/ # Meetings, agenda, minutes, decisions, tasks, notifications
-│   │   ├── admin/       # Users/roles, form builder, system config, security, knowledge base admin
-│   │   ├── odu/         # ODU restructure checklist + board paper
-│   │   ├── ipdu/        # IPDU board paper
-│   │   ├── meeting/     # Meeting room hub
+│   │   ├── auth/        # Login, email code, 2FA, TOTP setup, PIN setup, lock screen, password/PIN reset
+│   │   ├── psc/         # Submissions, dashboards, reports, intelligence, knowledge base, guides
+│   │   ├── secretariat/ # Meetings, agenda, minutes, minute intake, decisions, tasks, implementation report
+│   │   ├── admin/       # Users/roles, form builder, system config, email, security, backups, translations
+│   │   ├── chat/        # Staff chat
+│   │   ├── odu/ ipdu/   # ODU checklist + papers, IPDU board paper
+│   │   ├── meeting/     # Meeting room hub, meeting capture
 │   │   ├── feedback/    # Feedback checklist
-│   │   └── public/      # Unauthenticated submission tracking
+│   │   └── public/      # Submission tracking, DG approval page
 │   ├── hooks/ / utils/ / constants/ / i18n/
 │   └── App.jsx
-├── public/ / index.html / vite.config.js / tailwind.config.js / Dockerfile
+├── public/ / index.html / vite.config.js / tailwind.config.js
+├── nginx-docker.conf / nginx-docker-ssl.conf / app-locations.conf / Dockerfile
 ```
 
-> A handful of files under `pages/pages/`, `pages/dashboard/`, `pages/forms/`, `pages/analytics/`, and `pages/ministry/` are unused leftovers from the original admin-template starter kit (not imported by the router). Safe to ignore or clean up — they are not part of the live application.
+> `pages/pages/` and `pages/ministry/` hold a few leftovers from the original admin-template starter kit; anything not imported by the router is not part of the live application.
 
 ---
 
@@ -178,69 +196,139 @@ frontend/
 
 ### Submissions (ministry ↔ PSC ↔ Commission)
 
-The core pipeline: a ministry HR officer drafts a submission against a digitized PSC form, routes it through DG endorsement, submits to PSC, PSC registers and routes it to the correct OPSC unit, a unit manager runs a checklist review, a unit principal/senior officer assesses it, and it's forwarded to the Commission for a decision. See [Submission Workflow Stages](#submission-workflow-stages) for the full 34-stage state machine, and `subway_map.py` for the simplified 5-station view ministries actually see.
+A ministry HR officer drafts a submission against a digitized PSC form, uploads the required documents, and runs **Validate package**: an AI completeness check that also includes the policy scan. **Submit to PSC** stays disabled until the package is complete: every required document is uploaded, the digitized form is filled in, and a validation of the *current* package came back clean (`submit_gate.py`). The DG-signed letter is a required document for ministry papers.
+
+- **DG approval**: the separate DG endorsement stage was removed. HR can either upload the DG-signed letter or email the DG a single-use approval link (`/dg-approval/:token`). The DG sees the paper and its files, gets an AI summary, and approves with their session PIN or returns it with a note. Links are hashed, expire after 7 days, and are cancelled on resend, recall, return, approval or five wrong PINs. The feature is off by default (`DG_EMAIL_APPROVAL_ENABLED`), with reminders and follow-ups to HR.
+- **24-hour recall window**: ministry papers wait out a recall window before PSC picks them up (it ends early at the sitting's due date). Training ministry (PRAC) papers skip it.
+- **Intake**: ministry submissions go to the **Secretary first**, who forwards them to the responsible unit Manager. The Secretary and Manager are warned about **possible repeat submissions** for the same officer, found from form answers and signed letters.
+- **Unit review**: Manager checklist review → Principal/Senior assessment → Secretary approval gate → forwarded to the Commission. Compliance Senior drafts clear Principal review before reaching the Manager, and VIPAM has its own Senior review step.
+- **Review comments**: field-level comments on digitized forms and comments on each uploaded document.
+- **Combined-scan split**: one scanned PDF can be split into the required documents.
+- **Bulk actions**, draft autosave, undo toasts, Ctrl+K page jump, and a welcome tour.
+- **Tracking code**: every submission gets a hard-to-guess tracking code (separate from the reference number). It is shown prominently to staff and can be emailed to the affected employee for anonymous status lookup at `/track`.
+- **Printable PDF export** of a submission, including the AI brief/assessment, status timeline and any ODU/IPDU Commission paper content.
+- **Live presence**: who else is viewing a submission, pushed over WebSockets.
+- Test submissions are blocked from reaching the Commission.
 
 ### Commission Agenda, Sittings & Minutes
 
-Full sitting lifecycle: schedule a `Meeting`, auto-place forwarded submissions onto the correct agenda section (`agenda_carryover.py`, cutoff-aware), Secretary/Chairman review and endorse the agenda (auto-circulates to Commission members on endorsement), a live Sitting Pack/Sitting Workspace for running the meeting, AI-assisted minute drafting from a transcript or plain-English notes (`minute_intake.py`), and a full multi-stage minutes approval chain through to signature — see [Commission Agenda & Minutes Workflow](#commission-agenda--minutes-workflow) below for the complete detail. Commissioners get a consolidated "My Notes" page listing every item across a sitting's agenda with their private prep notes inline.
+The full sitting lifecycle (see [Commission Agenda & Minutes Workflow](#commission-agenda--minutes-workflow)):
+
+- **Agenda in the Commission's own layout**, with permanent agenda numbers, automatic Matters Arising, a link to the prior sitting's minutes for Confirmation of Previous Minutes, and one PDF per item.
+- **Agenda circulation** with a confirm modal, read tracking and per-member language. A sitting can't launch until its agenda has been circulated. The Chairman is notified when the Secretary submits an agenda for endorsement.
+- **Flying agenda**: the Secretary opens a per-meeting window. Manager CSU can then add matters the Commission raises during the sitting, which creates a shell submission routed to the right unit, and that unit's Manager files a short brief.
+- **Live outcomes**: Manager CSU records each item's outcome during the sitting, and Commissioners see it in the Sitting Pack.
+- **Sitting Pack / Meeting Mode** for Commissioners, with sitting history, an Ask AI tab (review card + per-paper case chat), private notes, and a "My Notes" page that also lists the submission documents.
+- **Minute intake** (requires the sitting to have launched): attendance panel, real decision numbers, Action Officer matching, and AI formatting of transcripts or plain-English notes. Meetings can be recorded and transcribed with Whisper (`/meetings/capture`).
+- **Minutes PDF** laid out like the Commission's signed minutes, with a print-style view.
+- **Commissioner review tracker** with daily reminders and configurable deadlines (defaults: 1 working day for the draft and Secretariat reviews, 3 for Commissioners). Manager Compliance is also a reviewer.
+- **Signed scan upload** (Secretary, Senior Admin Officer or CSU) with a progress bar, re-upload, sign-in-protected access, and an **AI signature check** that shows who signed.
+- A sitting can be marked **Completed**. Commission members are notified when a sitting is scheduled or rescheduled.
 
 ### Decisions & Post-Decision Implementation
 
-Once minutes are signed, `decision_allocation.py` advances each decided submission to its outcome stage and auto-creates a `CommissionTask` for the responsible unit manager — idempotently, so re-signing a corrected minutes document doesn't duplicate tasks. Tasks support sub-tasks and status-update logging (`CommissionTaskUpdate`, `CommissionSubTask`). Outcome letters are generated from the `letters/` template package by HR action type (recruitment, cessation, secondment, allowances, leave payout). Decisions are recorded as tamper-evident, SHA-256-hashed snapshots (`decision_proof.py`) that ministries must acknowledge receipt of in-system.
+- **Allocation review**: rule-based plus AI suggestions for which manager gets each decision, bulk allocation, and "View submission" from tasks. Manager CSU can allocate through the `allocate_decision` permission.
+- **Holds**: the Secretary can hold a single decision (reason required, history kept). A held decision creates no task, its paper doesn't advance, no outcome letter goes out, and the AI never sees it. The Secretary can also allow actioning **before the minutes are signed** (reason required and recorded).
+- **Decision letters**: addressable to a particular ministry and department. **No decision reaches a ministry before its letter does**, and decisions whose letter hasn't been served are chased.
+- **Task progress** is logged, synced and notified. Tasks support sub-tasks and status updates.
+- **Decision Implementation Report** for the Secretary: open decisions plus those completed since the last sitting, by unit, with the latest progress note. Available on screen, as an A4 landscape PDF and as a print copy.
+- Decisions are recorded as tamper-evident SHA-256-hashed snapshots (`decision_proof.py`).
 
-### ODU Restructure Workflow
+### ODU Workflow
 
-Organisational restructure / establishment-variation submissions (`ORG-3.1`, `PSC 2-1`). Rather than making a ministry re-answer a duplicate checklist, ODU's 20-item verification checklist is **auto-derived** from the ministry's own digitized form data and attached required documents (`odu_checklist_prefill.py`); ODU staff review and finalize it, then prepare a board paper (`ODURestructureBoardPaper`) for the Commission.
+- **Restructure / establishment variation** (`ORG-3.1`, `PSC 2-1`): the ODU 20-item checklist is auto-derived from the ministry's form data and documents. ODU restructure analyses and an AI first draft of the Commission paper are available.
+- **Business Plans, Corporate Plans and Annual Reports**: the DG cover letter and the plan/report are required documents, and each gets an automatic AI review for ODU. Ministry plans end at ODU as **Noted** (ODU only acknowledges receipt). ODU then sends **one consolidated paper per type** to the Commission, which AI drafts from the plan summaries. The ODU coverage screen shows each plan's AI summary with summarise/regenerate.
+- **Anomalies**: a submission paper plus three documents from the ministry, then ODU's own Commission paper.
+- **Organisation Performance Assessment Feedback Report** and **ODU overseas travel report**: internal papers on ODU's general template, with an AI first draft of the template text.
 
 ### IPDU Board Papers
 
-Task Force governance and Allowance Payment submissions. No separate checklist stage — the Manager IPDU authors the board paper directly and sends it straight to the Secretary.
+Task Force governance and Allowance Payment submissions. The Manager IPDU authors the board paper directly and sends it straight to the Secretary.
+
+### VIPAM & HR Unit
+
+- Ministry training submissions (PSC 5-1, 5-2) route to VIPAM, which has its own approval ladder and a **VIPAM Submission Paper** (raised by VIPAM, not lodged by ministries) with a Senior review step.
+- Direct Appointment always belongs to the HR Unit, whichever unit raised it.
+- The **SEO Performance Agreement Progress Report** is an OPSC-internal paper authored by the HR Unit, with its own digitized form.
 
 ### Travel Forms
 
-PSC Form 4.4 (domestic travel allowance) and 4.5/4.6 (overseas travel). Routing depends on who initiates it (department staff, ministry CSU staff, department director/DG) but always funnels through ODU → Secretary, and generates an official travel approval letter on completion.
+PSC Form 4.4 (domestic travel allowance) and 4.5/4.6 (overseas travel). Routing depends on who initiates it but always goes through ODU → Secretary, and an official travel approval letter is generated on completion.
 
 ### Compliance Module
 
-OPSC-internal `COMP-*` submission types, initiated by the Compliance unit itself (not ministry HR) and routed through the internal Secretary-review path rather than the ministry checklist pipeline.
+OPSC-internal `COMP-*` submission types initiated by the Compliance unit. They are routed to the Secretary Approval Gate. Managers and Principals can grant and revoke **draft-edit delegation** (`psc_admin` can too), and Compliance self-submissions can have comment-only collaborators. Compliance and discipline cases are never sent to external AI.
 
 ### Intelligence, Analytics & Reporting
 
-A BI/data-explorer layer: custom `Dashboard`s with tiles, native filters, tabs and tags; a query/exploration engine with saved explorations; a "Smart Report" enterprise report engine; admin-managed `ReportTemplate`s with parameter validation; and dedicated dashboard surfaces — Executive Dashboard, Workload Dashboard, Ministry Performance, Pending Decisions, Implementation Dashboard, Annual Report.
+A BI/data-explorer layer: custom dashboards with tiles, filters, tabs and tags; a query engine with saved explorations; the Smart Report engine; admin-managed report templates; and dashboard surfaces merged into tabbed areas (Executive, Workload, Ministry Performance, Pending Decisions, Implementation, Annual Report). Report domains include pilot adoption, stage flow and integrity. The PSC dashboard uses live data, with an Outlook-style briefing card.
 
 ### Automations, Alert Rules & Flag Monitor
 
-Two related rule engines: **Watch** (`SubmissionRule` / `SubmissionFlag`) monitors submissions and other entities and raises flags surfaced on the Flag Monitor page; **Act** (`Automation` / `AutomationRun`) triggers automated actions on match. Both are multi-entity (not submission-only).
+**Watch** (`SubmissionRule` / `SubmissionFlag`) raises flags on the Flag Monitor page. **Act** (`Automation` / `AutomationRun`) runs actions on a match, dispatched off the request transaction.
 
-### Knowledge Base
+### Staff Chat
 
-Seeded role-based user guides (HR manager, unit manager, secretary) plus a general wiki-style article system with an admin editor.
-
-### Commission Calendar
-
-A FullCalendar-powered view of sittings and deadlines.
-
-### Audit Trail & Integrity Sweep
-
-A browsable, filterable UI over the full `AuditLog` (every login, create, update, delete, download, and stage transition is logged). Separately, a daily rule-based (non-AI) integrity sweep flags submissions sitting in structurally invalid states for admin review.
-
-### Feedback System
-
-In-app bug/feedback reporting with severity/status/type classification and async AI-assisted analysis on comments, plus a periodic feedback-checklist rating flow shown to end users.
+Messenger-style real-time chat over WebSockets: 1:1 and group conversations, typing indicators, read receipts, presence, replies, edits/deletes, reactions, attachments with image previews, paste and drag-drop, an emoji picker and lightbox, @mentions, search, filters, mute, mark-all-read, and per-conversation delete.
 
 ### Notifications
 
-Multi-channel: in-app (`Notification`), email, and browser web-push (`pywebpush` + `WebPushSubscription`).
+In-app, email and browser web-push. The notification bell has an unread filter and an optional chime (on/off and volume), and chasers are quieter. Each notification row stores its kind.
 
-### Public Submission Tracking
+### Appearance & UX
 
-An unauthenticated status lookup by reference number at `/track` — deliberately minimal, returns only unit + role title and current stage, never applicant name, documents, comments, or staff identity.
+An Appearance panel with eight themes, colour mode (light/dark/System), density, corner style, font and font size. Language and keyboard shortcuts live in the header settings panel. Other polish includes skeleton loaders, soft motion and route transitions, empty states, translatable page titles, WCAG AA contrast fixes, and a dark sign-in background shared by the login, track, reset-password, PIN and lock screens.
+
+### Commission Calendar & Public Holidays
+
+A FullCalendar view of sittings and deadlines. Vanuatu public holidays are seeded, including in-lieu days when a holiday falls at a weekend, and are the single source for all working-day calculations (`holidays.py`, `seed_public_holidays`).
+
+### Knowledge Base & Guides
+
+Role-based user guides (HR manager, unit manager, secretary — also at `/guide/*`), a wiki-style article system with an admin editor, and knowledge RAG for the regulations chatbot.
+
+### Audit Trail & Integrity
+
+A browsable `AuditLog` UI. The audit log is **hash-chained** for tamper evidence (`verify_audit_log_integrity`). A daily rule-based integrity sweep flags structurally invalid submissions.
+
+### Feedback System
+
+In-app bug/feedback reporting with severity/status/type, internal notes (paste or attach a screenshot), async AI-assisted analysis, and a periodic feedback-checklist rating flow.
+
+### Public Pages
+
+- `/track`: status lookup by tracking code alone. It returns only unit, role title and current stage — never names, documents, comments or staff identity.
+- `/dg-approval/:token`: DG approval page (throttled, uncached, ignores any login header).
+- `/api/health/`: public uptime probe.
+
+### Training & Practice Data
+
+Seed commands create practice data for training: OPSC staff training, Commissioner training sittings, Manager CSU minute-taking and signing exercises, and decision-task practice. `purge_pilot_data` removes it. See [Management Commands](#management-commands) and `docs/training/`.
+
+---
+
+## AI Features & Data Privacy
+
+All AI calls go through `tracker/ai/claude_client.py` (named for the original provider; it now calls **Google Gemini**), and none run synchronously on page load. Features are tiered "haiku" (fast) or "sonnet" (stronger) in `ai/feature_registry.py`, which map to `GEMINI_MODEL_HAIKU` / `GEMINI_MODEL_SONNET`. Formal output is labelled as an AI draft for human verification, and `AIGenerationLog` plus the AI Reliability page track results.
+
+Implemented features include: package validation with policy guardrail, checklist autofill, document classification and extraction (with OCR of pages that have no text layer), duplicate detection, quality score, DG signature hint, AI brief (which the responsible unit must sign off before hand-back; hand-backs wait while it is being written), risk assessment and recommended outcome, Commissioner "Review and recommend" card and per-paper case chat, meeting briefing pack, agenda blurbs, minute-intake formatting and transcript refinement, minutes signature check, task-allocation suggestions, implementation sub-tasks, ODU paper/template drafts and plan digests, annual-report review, outcome letters, bilingual communications, redaction preview, smart search, smart-report interpretation, and staff/status/regulations chatbots.
+
+**Privacy controls** (`ai/privacy.py`), added after DCDT raised data sovereignty:
+
+- Names (user accounts and people in forms), emails, phone numbers and ID numbers are replaced with tokens like `[PERSON_1]` before sending and restored in the reply. This covers text, JSON and chat paths.
+- **Compliance and discipline cases are refused outright**: any outgoing text that mentions one of their reference numbers is blocked.
+- Document images are not sent unless an admin enables it (off by default).
+- Admin switches (`SystemSetting`): `AI_ENABLED`, `AI_MASK_PERSONAL_DATA`, `AI_SEND_DOCUMENT_IMAGES`, `AI_BLOCK_SENSITIVE_CASES`, `AI_DISABLED_FEATURES`.
+- Held decisions are never shown to the AI.
+- Meeting audio sent to OpenAI Whisper is **not** covered by these controls.
+
+See `docs/ai-claude.md` and `tracker/ai/AI_STANDARDS.md`.
 
 ---
 
 ## User Roles
 
-Roles are defined in `tracker/models.py` as `Role(TextChoices)` (28 total) and assigned via the `Profile` model.
+Roles are defined in `tracker/models.py` as `Role(TextChoices)` (35 total) and assigned via `Profile`.
 
 ### PSC Internal
 
@@ -250,9 +338,10 @@ Roles are defined in `tracker/models.py` as `Role(TextChoices)` (28 total) and a
 | `receptionist` | Receptionist |
 | `psc_officer` | PSC Officer |
 | `psc_secretary` | PSC Secretary |
-| `senior_admin_officer` | Senior Administration Officer |
+| `deputy_secretary` | Deputy Secretary (view-only) |
+| `senior_admin_officer` | Senior Administration Officer (minute-taker; can create and edit minutes) |
 | `psc_commissioner` | PSC Commissioner |
-| `chairperson` | Chairperson, PSC |
+| `chairperson` | Chairman |
 
 ### Post-Decision Execution
 
@@ -271,37 +360,37 @@ Roles are defined in `tracker/models.py` as `Role(TextChoices)` (28 total) and a
 | `dept_admin` | Department Admin Officer |
 | `traveller` | Public Servant (Travel) |
 
-### OPSC Unit Manager (checklist review gate)
+### OPSC Unit Managers
 
-| Role key | Unit |
+| Role key | Display name |
 |---|---|
-| `vipam_manager` | VIPAM |
-| `hr_unit_manager` | HR Unit |
-| `odu_manager` | ODU |
-| `compliance_manager` | Compliance |
-| `compliance_senior` | Compliance (senior tier) |
-| `csu_manager` | CSU |
-| `ipdu_manager` | IPDU |
+| `vipam_manager` | VIPAM Manager |
+| `hr_unit_manager` | HR Unit Manager |
+| `odu_manager` | ODU Manager |
+| `compliance_manager` | Compliance Manager |
+| `compliance_senior` | Compliance Senior Officer |
+| `csu_manager` | CSU Manager (live outcomes, flying agenda items, allocation, signed scans) |
+| `ipdu_manager` | Manager IPDU |
 
-### OPSC Unit Principal (assigned assessment work)
+### OPSC Unit Principals
 
-| Role key | Unit |
+| Role key | Display name |
 |---|---|
-| `vipam_principal` | VIPAM |
-| `hr_unit_principal` | HR Unit |
-| `odu_principal` | ODU |
-| `compliance_principal` | Compliance |
+| `vipam_principal` | VIPAM Principal |
+| `hr_unit_principal` | HR Unit Principal |
+| `odu_principal` | ODU Principal |
+| `compliance_principal` | Compliance Principal |
 
-### OPSC Unit Senior (same standing as a unit's Principal in every workflow)
+### OPSC Unit Seniors
 
-| Role key | Unit |
+| Role key | Display name |
 |---|---|
-| `vipam_senior` | VIPAM |
-| `hr_unit_senior` | HR Unit |
-| `odu_senior` | ODU |
-| `csu_senior` | CSU |
+| `vipam_senior` | VIPAM Senior Officer |
+| `hr_unit_senior` | HR Unit Senior Officer |
+| `odu_senior` | ODU Senior Officer |
+| `csu_senior` | CSU Senior Officer |
 
-### Additional Compliance-Adjacent Roles
+### Other
 
 | Role key | Display name |
 |---|---|
@@ -309,31 +398,32 @@ Roles are defined in `tracker/models.py` as `Role(TextChoices)` (28 total) and a
 | `dg_director` | DG / Director (Ministry) |
 | `commission_member` | Commission Member |
 | `panel_member` | Investigation Panel Member |
+| `hrmis_reviewer` | Manager HRMIS (read-only reviewer) |
+
+Write actions visible to Commissioners are restricted to authorised roles, and read-only roles are enforced in `read_only_roles.py`.
 
 ---
 
 ## Submission Workflow Stages
 
-Stage transitions are validated in `tracker/transitions.py`. Each role can only advance to permitted next stages; the engine also enforces unit routing so submissions go to the correct unit's manager. There are 34 stages in `WorkflowStage`; `subway_map.py` collapses these into 5 simplified "stations" for the ministry-facing progress UI.
+Stage transitions are validated in `tracker/transitions.py`. `WorkflowStage` has 36 values, and `subway_map.py` collapses them into 5 ministry-facing "stations".
 
 ```
 Ministry side
 ─────────────
-  draft
-    ├─► pending_dg_endorsement ──► dg_approved
-    ├─► pending_manager_approval
-    ├─► pending_second_approval
-    └─► submitted
-          └─► received_by_psc
+  draft  (HR prepares; DG approves by signed letter or emailed link)
+    ├─► pending_manager_approval / pending_second_approval
+    ├─► pending_principal_review / pending_senior_review   (internal Compliance / VIPAM drafts)
+    └─► submitted   (24-hour recall window)
+          └─► received_by_psc   (Secretary first)
                 ├─► returned_for_clarification ──► resubmitted
-                └─► registered_routed
+                └─► registered_routed   (forwarded to the unit Manager)
                       └─► manager_checklist_review        ← Unit Manager
                             └─► under_assessment            ← Unit Principal / Senior / Manager
                                   ├─► pending_secretary_approval
-                                  ├─► compliance_under_review   (CMS routing)
+                                  ├─► compliance_under_review
                                   ├─► deferred / tabled
-                                  ├─► awaiting_legal_advice
-                                  ├─► awaiting_cabinet_decision
+                                  ├─► awaiting_legal_advice / awaiting_cabinet_decision
                                   ├─► secretary_review            (internal/OPSC-only submissions)
                                   └─► forwarded_to_commission
                                         └─► commission_sitting
@@ -342,229 +432,208 @@ Ministry side
                                               │                    └─► decision_entered_assigned
                                               │                          └─► under_implementation
                                               │                                └─► implementation_report
-                                              ├─► noted
-                                              ├─► not_approved
-                                              ├─► rejected
-                                              ├─► returned
-                                              ├─► deferred_back_to_hr
-                                              └─► deferred_back_to_unit
+                                              ├─► noted / not_approved / rejected / returned
+                                              └─► deferred_back_to_hr / deferred_back_to_unit
 ```
 
-A submission can also be `recalled` by the originating ministry before a final decision.
+A submission can be `recalled` by the originating ministry. `pending_dg_endorsement` and `dg_approved` remain in the enum for historical records, but the DG endorsement stage has been removed from the live workflow. Returns can stay at "submitted" where the workflow requires it (VIPAM).
 
 ---
 
 ## Commission Agenda & Minutes Workflow
 
-The minutes process mirrors the Commission's real paper-era sign-off procedure, not just "draft → signed." `Minutes.status` (`MinutesStatus`) moves through:
+`Minutes.status` (`MinutesStatus`):
 
 ```
 draft
-  └─► pending_secretariat_review   (Secretary + Chairman review, 1 working-day SLA)
-        └─► reviewed                (both have independently approved)
-              └─► circulated_to_commissioners   (2 working-day SLA)
-                    └─► returned                 (Commissioner review window closed)
+  └─► pending_secretariat_review   (Secretary + Chairman, default 1 working day)
+        └─► reviewed
+              └─► circulated_to_commissioners   (default 3 working days, daily reminders)
+                    └─► returned
                           └─► awaiting_signature  (printed for wet-ink signature)
-                                └─► signed
+                                └─► signed       (scan uploaded, AI signature check)
 ```
 
-1. **Draft** — the minute-taker (Senior Admin Officer) drafts minutes, seeded from `MinuteAgendaIntake` per-item notes (optionally AI-formatted from a transcript or plain-English input), then **submits for review**.
-2. **Secretary & Chairman review** — both must **independently approve**; each has a 1 working-day SLA (`add_working_days`, Vanuatu public holiday–aware). Status advances to `reviewed` only once both have signed off.
-3. **Circulated to Commissioners** — the Secretary circulates the reviewed minutes to every Commissioner for comment (2 working-day SLA). Commissioners post visible, collaborative comments (`MinutesComment` — distinct from the private per-item `SubmissionPrivateNote` used for sitting prep) and then **return** the minutes to the Secretariat once done.
-4. **Awaiting signature** — the minute-taker sends the returned minutes for signature; this is the interim manual (wet-ink) process pending a Vanuatu digital-signature law. Commissioners physically sign the printed copy.
-5. **Signed** — the Senior Admin Officer uploads the scanned signed copy (`upload-signed`). An in-app PIN-confirmed digital `sign` action also exists, ready to become the primary path once digital signatures are legally recognised.
-6. **Task allocation** — a **separate, explicit** Secretary action (`allocate-tasks`), deliberately decoupled from the signing step so a bad scan upload can be caught before unit managers are notified of their decision tasks. This runs `decision_allocation.py`: advances each decided submission to its outcome stage and creates `CommissionTask` rows.
+1. **Draft**: the minute-taker drafts from `MinuteAgendaIntake` per-item notes, with attendance, decision numbers and Action Officers, then submits for review.
+2. **Secretary & Chairman review**: both approve independently.
+3. **Circulated to Commissioners**: comments (`MinutesComment`) are tracked per Commissioner, with daily reminders until each one returns the minutes.
+4. **Awaiting signature**: wet-ink signing pending a Vanuatu digital-signature law. A PIN-confirmed in-app `sign` action also exists.
+5. **Signed**: the signed scan is uploaded, checked by AI for signatures, and stored behind sign-in.
+6. **Task allocation**: a separate, explicit step through Allocation review (or allowed early from unsigned minutes). It respects holds and never re-allocates on a late scan upload.
 
-Each transition fires an in-app notification to the relevant party (minute-taker, Secretary + Chairman, all Commissioners) via `email_notify.py`.
+Review deadlines are configurable via `MINUTES_DRAFT_REVIEW_DAYS`, `MINUTES_SECRETARIAT_REVIEW_DAYS` and `MINUTES_COMMISSIONER_REVIEW_DAYS` (`SystemSetting`). All deadlines use the public-holiday-aware working-day calendar.
 
-**Agenda side**: `AgendaStatus` is intentionally just three states — `draft → with_chairman → circulated` — endorsement by the Chairman now auto-circulates to Commission members in one step (two intermediate states were deliberately removed). Late-ready submissions are automatically routed onto the next eligible sitting's agenda via `agenda_carryover.py`, cutoff- and category-aware.
+**Agenda side**: `AgendaStatus` is `draft → with_chairman → circulated`. Content of draft and `with_chairman` agendas is restricted to the Secretariat and the Chairman, and agenda adoption is recorded in the minutes. Late-ready submissions carry over to the next eligible sitting (`agenda_carryover.py`). Flying agenda items are appended after the endorsed items, in the order they were raised.
 
 ---
 
 ## Authentication & Security
 
-### JWT
+### Sign-in
 
-- Access token TTL: `JWT_ACCESS_MINUTES` (default 30 min) — a rolling per-token duration, not tied to activity.
-- Refresh token TTL: `JWT_REFRESH_DAYS` (default 7 days); rotated and blacklisted after use (`ROTATE_REFRESH_TOKENS` + `BLACKLIST_AFTER_ROTATION`).
-- The frontend (`api/client.js`) transparently refreshes an expired access token on a 401 and retries the original request once; if refresh itself fails, it clears stored tokens and hard-redirects to `/auth/login` rather than leaving a page stuck on a stale error.
-- `APIKeyAuthentication.authenticate_header()` is implemented specifically so DRF returns a real 401 (not a silently-downgraded 403) for expired/invalid Bearer tokens — DRF picks its `WWW-Authenticate` header from the *first* configured authenticator, and without this override every auth failure across the API was being misreported as 403.
+- Username **or email address** plus password, with a Caps Lock hint and leftover tokens from deleted or deactivated accounts ignored.
+- **Emailed one-time code** after a correct password (`LOGIN_EMAIL_OTP_REQUIRED`): 6 digits, 10-minute expiry, single use, 5 attempts, 60 s resend. It takes precedence over TOTP, which remains available but dormant while it is on.
+- **Mandatory session PIN** (4–6 digits): set on first login. After inactivity (per-user, default 15 min) the app locks to `/auth/lock`. **Forgot PIN** resets by email.
+- **Trusted sessions** are capped at `min(now + SESSION_TRUST_HOURS, 17:00 Pacific/Efate)`. A Celery Beat job force-logs-out past the cutoff, and the cap also applies to PSC Administrators.
 
-### Session PIN (mandatory) + Lock Screen
+### Tokens
 
-- Every authenticated user is required to set a 4–6 digit session PIN (`SessionPinSetupView`) — `RequireAuth` redirects anyone without one to a dedicated `/auth/set-pin` page, on first login and on every login until they do.
-- After a period of inactivity (per-user configurable, default 15 minutes, in Account settings), the app auto-locks to a dedicated `/auth/lock` page — not a modal — where re-entering the PIN resumes the session without a full password re-login. A manual lock icon in the topbar locks on demand.
-- **Trusted-device shortcut**: if a valid `TrustedSession` exists for the account/device/IP, the login endpoint returns `pin_required: true` instead of issuing tokens, and the frontend routes straight to the PIN-entry lock screen instead of asking for the password again.
-- `TrustedSession.compute_expiry()` caps trust at `min(now + SESSION_TRUST_HOURS, 17:00 Pacific/Efate same day)` — a Celery Beat task (`logout_scheduler.py`, every 15 min) force-blacklists any session past that cutoff (non-admin accounts only).
+- JWT access (default 30 min) and refresh (default 7 days, rotated and blacklisted).
+- **HttpOnly cookies**: browser requests sending `X-Auth-Mode: cookie` get their tokens in HttpOnly cookies (`AuthCookieMiddleware` / `CookieJWTAuthentication`), with a CSRF check on cookie-authenticated writes. The frontend stores no tokens in `localStorage`. WebSockets authenticate from the cookie with an Origin check. Bearer headers still work for API clients.
 
-### TOTP Two-Factor Authentication
+### Brute-force & rate limiting
 
-- Secrets stored per-profile (`Profile.totp_secret`); compatible with Microsoft/Google Authenticator and Authy.
-- Globally toggleable via the Settings > Security master switch — when off, previously-enrolled users are simply not prompted (their secret is left intact, not revoked).
+- `django-axes` locks out by username + IP (limits in `tracker/axes_config.py`, `AXES_FAILURE_LIMIT` / `AXES_COOLOFF_HOURS`), with per-account sign-in limits and an application-level temp/hard lockout on `Profile`. Users are emailed when a super admin bulk-unlocks lockouts.
 
-### Brute-Force Protection
+### Web hardening
 
-- `django-axes`: default 5 failures → 1-hour lockout (`AXES_FAILURE_LIMIT` / `AXES_COOLOFF_HOURS`), plus an application-level two-tier temp/hard lockout counter on `Profile`.
+- Strict Content-Security-Policy on the app page (no inline scripts), HSTS and the other security headers on every response.
+- Uploads are checked by real content type (`python-magic`). Submission documents and signed-minutes scans are only reachable when signed in (`media_access.py`). Backup restore uploads are validated and gated, and `SECRET_KEY` has no hard-coded fallback.
+- **Weekly scheduled vulnerability scan** (bandit + pip-audit, Sunday 03:00 Vanuatu time), with results on the Security page.
 
-### Audit Logging & Integrity
+### Audit & integrity
 
-- Every significant action (login, create, update, delete, download, stage transition) is appended to `AuditLog`, browsable via the Audit Trail Explorer.
-- `integrity_sweep.py` runs a daily non-AI rule sweep flagging submissions in structurally invalid states onto the Integrity Flags admin page.
-- Commission decisions are recorded as tamper-evident, SHA-256-hashed canonical snapshots (`decision_proof.py` / `decision_service.py`), independent of the audit log.
+- Hash-chained `AuditLog` (`content_hash = sha256(prev_hash + content)`), verifiable with `verify_audit_log_integrity`.
+- Hashed decision snapshots and a daily integrity sweep.
 
 ### RBAC
 
-- `SystemPermission` records named capabilities; `RoleDefinition` maps roles to permitted capabilities.
-- `HasProfilePermission` (DRF permission class) gates API access per endpoint; `minutes_access.py` additionally redacts minutes content by OPSC unit at the serializer layer.
+`SystemPermission` + `RoleDefinition` with `HasProfilePermission` on endpoints. `minutes_access.py` redacts minutes by OPSC unit, and `opsc_access.py` separates ministry-side from OPSC-internal visibility.
+
+---
+
+## Email (Brevo SMTP)
+
+All email — notifications, one-time login codes, DG approval links, temporary passwords — is sent over **plain SMTP** through `tracker.email_backend.DynamicEmailBackend`. **Resend has been removed**: the Resend backend, SDK, compose variables and `send_resend_test` command are gone, and production now relays through **[Brevo](https://www.brevo.com)** (free plan: 300 emails/day, counting login codes).
+
+- Configure it in **Administration → System config → Email Server (SMTP)**: host `smtp-relay.brevo.com`, port `587` (or `2525` if blocked), TLS on, SSL off, the Brevo SMTP login as user, and an **SMTP key** as the password. Once an SMTP password is saved there, it overrides `SMTP_*` in `.env`.
+- The sending domain must be authenticated in Brevo (SPF/DKIM records published by DCDT for `psc.gov.vu`).
+- **Mailpit is not a relay.** If production points at it, the backend logs `EMAIL_GOES_NOWHERE`, the admin email screen shows a warning, the diagnostics report `mail_goes_nowhere: true`, and `send_test_email` refuses to run.
+- Test from the admin screen, or run `python manage.py send_test_email you@example.com`.
+- Email templates are shared and admin-editable. Reseed migrations no longer wipe admin customisations.
+
+Full setup and cutover steps: **[docs/email-brevo.md](docs/email-brevo.md)**.
+
+---
+
+## Backups
+
+- Manual and scheduled (`BACKUP_SCHEDULE`, Celery Beat) backups as zip + media. Admins choose what a manual backup contains.
+- **Cloud copies to Google Drive and/or MEGA**. Each one is **encrypted on the server first** (`BACKUP_ENCRYPTION_KEY`, Fernet, `*.zip.enc`), and nothing is uploaded if the key is missing. Drive-side retention applies, upload status shows in the admin UI, failed uploads are retried, and deleting a backup also deletes its cloud copy.
+- Restore accepts uploaded backups (including rows without a `pk`). Decrypt a cloud copy with `python manage.py decrypt_backup <file>.zip.enc restored.zip --key-file key.txt`.
+
+See `docs/deployment-backup-encryption.md`, `docs/deployment-google-drive-backup.md` and `docs/deployment-mega-backup.md`.
 
 ---
 
 ## Data Model
 
-`backend/tracker/models.py` defines **90 models** across roughly these areas (see the file directly for full field-level detail):
+`backend/tracker/models.py` defines roughly **106 models**:
 
 | Area | Representative models |
 |---|---|
 | Org structure | `Ministry`, `Department`, `Unit` |
 | Forms / agenda config | `AgendaSection`, `FormCategory`, `PSCFormType`, `PSCFormField`, `PSCFormResponse`, `RequiredDocument`, `PublicHoliday` |
-| Meetings / Agenda / Minutes | `Meeting`, `AgendaItem`, `MeetingOtherMatter`, `AgendaDeferral`, `SittingPackSession`, `SubmissionPresence`, `SubmissionPrivateNote`, `Minutes`, `MinutesComment`, `MinuteAgendaIntake`, `MeetingTranscript`, `MeetingBriefingPack` |
-| Security / Auth | `Profile`, `TrustedSession`, `FlyingMinuteSignature`, `PasswordResetToken`, `APIKey`, `PasswordHistory`, `AuditLog`, `AIGenerationLog`, `IntegrityFlag`, `SecurityIncident`, `SecurityScan`, `SecurityNotice`, `SystemPermission`, `RoleDefinition` |
-| Submissions (core) | `Submission`, `SubmissionStageEvent`, `SubmissionCoAssignment`, `SubmissionDocument`, `DocumentSignature`, `DocumentAnnotation`, `SubmissionChecklistItem`/`Response` |
-| Tasks / Decisions / Implementation | `CommissionTask`, `CommissionTaskUpdate`, `CommissionSubTask`, `DecisionRegisterReport`, `ImplementationDashboardReport`, `AnnualReport`, `ReportTemplate`, `SmartReport`, `DecisionService`, `DecisionLetter`, `WorkflowEvent` |
+| Meetings / Agenda / Minutes | `Meeting`, `AgendaItem` (incl. flying items), `MeetingOtherMatter`, `AgendaDeferral`, `SittingPackSession`, `SubmissionPresence`, `SubmissionPrivateNote`, `Minutes`, `MinutesComment`, `MinuteAgendaIntake`, `MeetingTranscript`, `MeetingBriefingPack` |
+| Security / Auth | `Profile`, `TrustedSession`, `PasswordResetToken`, `APIKey`, `PasswordHistory`, `AuditLog` (hash-chained), `AIGenerationLog`, `IntegrityFlag`, `SecurityIncident`, `SecurityScan`, `SecurityNotice`, `SystemPermission`, `RoleDefinition` |
+| Submissions | `Submission`, `SubmissionStageEvent`, `SubmissionCoAssignment`, `SubmissionDocument`, `DocumentSignature`, `DocumentAnnotation`, `SubmissionChecklistItem`/`Response`, DG approval tokens, review comments |
+| Tasks / Decisions | `CommissionTask`, `CommissionTaskUpdate`, `CommissionSubTask`, `DecisionLetter`, `DecisionService`, `DecisionRegisterReport`, `ImplementationDashboardReport`, `AnnualReport`, `WorkflowEvent` |
 | ODU / IPDU / Travel | `RestructureSubmissionData`, `ODURestructureChecklist`, `ODURestructureBoardPaper`, `IPDUBoardPaper`, `TravelApprovalLetter`, `FormSectionSignature` |
-| Intelligence / Reporting | `Dashboard`, `IntelligenceFavorite`, `IntelligenceReport`, `SavedExploration`, `SubmissionRule`, `SubmissionFlag`, `Automation`, `AutomationRun` |
-| Knowledge Base | `KnowledgeCategory`, `KnowledgeArticle` |
-| Feedback | `FeedbackReport`, `FeedbackComment`, `FeedbackChecklistResponse` |
-| Notifications / Comments | `Notification`, `Comment`, `Mention`, `WebPushSubscription`, `DeadlineReminderDraft` |
-| AI / Chat | `StaffChatSession`, `StaffChatMessage` |
-| Misc infra | `UiTranslation`, `DocumentVersion`, `SystemSetting`, `EmailTemplate`, `LetterTemplate`, `ReferenceCounter` |
+| Intelligence / Reporting | `Dashboard`, `IntelligenceReport`, `SavedExploration`, `ReportTemplate`, `SmartReport`, `SubmissionRule`, `SubmissionFlag`, `Automation`, `AutomationRun` |
+| Chat | Conversations, messages, attachments, reactions |
+| Knowledge / Feedback | `KnowledgeCategory`, `KnowledgeArticle`, `FeedbackReport`, `FeedbackComment`, `FeedbackChecklistResponse` |
+| Notifications | `Notification`, `Comment`, `Mention`, `WebPushSubscription`, `DeadlineReminderDraft` |
+| Misc infra | `UiTranslation`, `DocumentVersion`, `SystemSetting`, `EmailTemplate`, `LetterTemplate`, `ReferenceCounter`, `StaffChatSession` |
 
 ---
 
 ## API Reference
 
-All endpoints are prefixed with `/api/`. Authentication is required via `Authorization: Bearer <access_token>` unless noted. This is a representative index by module, not an exhaustive endpoint list — browse the live OpenAPI schema (drf-spectacular) or `tracker/urls.py` for the complete set spanning several hundred routes.
+All endpoints are prefixed with `/api/`. Browser clients authenticate with HttpOnly cookies, and API clients with `Authorization: Bearer <token>` or an API key. This is a representative index — see the live OpenAPI schema (drf-spectacular), `tracker/urls.py` and `docs/SCDMS_API_DOCUMENTATION.md`.
 
 ### Auth & Session
 
 | Method | Endpoint | Description |
 |---|---|---|
-| POST | `/auth/token/` | Obtain JWT pair (login) — may instead return `two_factor_required`, `pin_required`, or `must_change_password` |
-| POST | `/auth/token/refresh/` | Refresh access token |
-| POST | `/auth/logout/` | Blacklist refresh token |
+| POST | `/auth/token/` | Login (username or email) — may return `email_otp_required`, `two_factor_required`, `pin_required` or `must_change_password` |
+| POST | `/auth/email-otp/verify/` | Verify the emailed one-time code |
+| POST | `/auth/token/refresh/`, `/auth/logout/` | Refresh / logout (cookie or body) |
 | GET | `/me/` | Current user + profile |
-| POST | `/me/change-password/` | Change own password |
-| GET | `/auth/password-policy/` | Password requirements |
-| POST | `/auth/password-reset/request/` \| `/confirm/` | Password reset flow |
-| POST | `/auth/totp/setup/` \| `/verify-setup/` \| `/verify/` \| `/disable/` | TOTP 2FA lifecycle |
-| POST | `/auth/session-pin/setup/` | Set/change session PIN |
-| POST | `/auth/session-pin/verify/` | Verify PIN → tokens (trusted-device / unlock) |
+| POST | `/auth/password-reset/request/` \| `/confirm/` | Password reset |
+| POST | `/auth/totp/setup/` \| `/verify-setup/` \| `/verify/` \| `/disable/` | TOTP lifecycle |
+| POST | `/auth/session-pin/setup/`, `/auth/session-pin/verify/`, `/auth/verify-pin/` | Session PIN |
+| POST | `/auth/pin-reset/request/` \| `/confirm/` | Forgot PIN |
 
 ### Submissions
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET/POST | `/submissions/` | List (filtered by role/unit) / create |
+| GET/POST | `/submissions/` | List / create |
 | GET/PATCH | `/submissions/{id}/` | Detail / update |
-| POST | `/submissions/{id}/transition/` | Advance workflow stage |
-| POST | `/submissions/{id}/assign/` | Assign to a unit principal |
-| GET | `/submissions/{id}/events/` | Workflow event audit trail |
-| GET/POST | `/submissions/{id}/documents/`, `/dynamic-form-response/`, `/comments/`, `/private-notes/` | Attachments, form answers, comments, private notes |
+| POST | `/submissions/{id}/transition/`, `/assign/` | Workflow actions |
+| POST | `/submissions/bulk-action/` | Bulk actions |
+| GET/POST | `/submissions/{id}/case-chat/` | Per-paper AI case chat |
+| GET/POST | `/submission-checklists/`, `/document-versions/` | Checklists, document versions |
+
+### DG Approval & Public
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/dg-approval/{token}/`, `/dg-approval/{token}/documents/{doc_id}/` | DG approval page data and files |
+| POST | `/dg-approval/{token}/decide/` | Approve (PIN) or return (comment) |
+| GET | `/track/{tracking_code}/` | Public status lookup |
+| GET | `/api/health/` | Public uptime probe |
 
 ### Meetings, Agenda & Minutes
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET/POST | `/meetings/` | Commission sittings |
-| POST | `/meetings/{id}/approve-agenda/`, `/submit-to-chairman/`, `/admit-reserve/` | Agenda lifecycle actions |
-| GET | `/meetings/{id}/my-notes/` | Commissioner's consolidated agenda + private notes |
-| GET/POST | `/agenda-items/` | Agenda items |
-| GET/POST | `/minutes/` | Minutes documents |
-| POST | `/minutes/{id}/submit-for-review/`, `/secretariat-approve/`, `/circulate-to-commissioners/`, `/return-to-secretariat/`, `/mark-for-signature/`, `/upload-signed/`, `/sign/`, `/allocate-tasks/` | Full minutes approval chain (see [above](#commission-agenda--minutes-workflow)) |
-| GET/POST | `/minutes/{id}/comments/` | Commissioner comments on circulated minutes |
-| GET/POST | `/transcripts/` | AI-processed sitting transcripts |
+| GET/POST | `/meetings/`, `/agenda-items/`, `/agenda-deferrals/`, `/agenda-sections/` | Sittings and agenda |
+| POST | `/meetings/{id}/flying-agenda/`, `/meetings/{id}/flying-agenda/items/` | Flying agenda window and items |
+| GET | `/meetings/{id}/my-notes/` | Commissioner notes |
+| GET/POST | `/minutes/` + actions (`submit-for-review`, `secretariat-approve`, `circulate-to-commissioners`, `return-to-secretariat`, `mark-for-signature`, `upload-signed`, `sign`, `allocate-tasks`) | Minutes chain |
+| GET/POST | `/transcripts/` | Sitting transcripts |
 
-### Commission Tasks
+### Decisions & Tasks
 
 | Method | Endpoint | Description |
 |---|---|---|
 | GET/POST | `/commission-tasks/` | Post-decision tasks |
-| GET/POST | `/commission-tasks/{id}/subtasks/`, `/status-updates/` | Sub-tasks, status log |
+| GET | `/commission-tasks/implementation-report/` | Decision Implementation Report (JSON/PDF) |
+| GET/POST | `/decision-letters/` | Decision letters |
 
-### Document Signing & Annotation
-
-| Method | Endpoint | Description |
-|---|---|---|
-| GET/POST | `/doc-annotations/` | Fabric.js annotation objects |
-| GET/POST | `/doc-signatures/` | Placed signatures |
-| GET/POST | `/my-signature/` | User's own signature image |
-
-### Intelligence, Reporting & Automation
+### Chat, Appearance & Notifications
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET/POST | `/dashboards/`, `/intelligence/query/`, `/intelligence/datasets/` | BI dashboards + query engine |
-| GET/POST | `/smart-reports/`, `/report-templates/` | Reporting engine |
-| GET/POST | `/rules/`, `/flags/` | Watch engine (monitoring + flags) |
-| GET/POST | `/automations/`, `/automation-runs/` | Act engine |
+| GET/POST | `/chat/conversations/`, `/chat/users/`, `/chat/attachments/{id}/` | Staff chat (plus `ws/chat/`) |
+| GET/PUT | `/appearance/me/`, `/appearance/org/` | Appearance settings |
+| GET/POST | `/notifications/`, `/push-subscriptions/` | Notifications, web push |
 
-### System Administration
+### Other Modules
 
-| Method | Endpoint | Description |
-|---|---|---|
-| GET/POST | `/users/` | User and profile management |
-| GET/POST | `/permissions/`, `/role-defs/` | RBAC configuration |
-| GET/POST | `/api-keys/` | API key management |
-| GET/POST | `/settings/` | Runtime system configuration |
-| GET/POST | `/backup/` | Database backup/restore |
-| GET/POST | `/audit-logs/`, `/incidents/`, `/security-scans/`, `/security-notices/` | Security administration |
-| GET | `/auth/security-audit/`, `/auth/api-inventory/` | Security reporting |
-| GET/POST | `/knowledge-base/categories/`, `/articles/` | Knowledge Base admin |
+| Area | Endpoints |
+|---|---|
+| ODU / IPDU | `/odu-checklists/`, `/odu-board-papers/`, `/ipdu-board-papers/` |
+| Reporting | `/smart-reports/`, `/report-templates/`, `/daily-brief/`, intelligence query/dashboards |
+| Admin | `/users/`, `/permissions/`, `/role-defs/`, `/api-keys/`, `/settings/`, `/email-templates/`, `/letter-templates/`, `/ui-translations/`, `/backup/` |
+| Security | `/audit-logs/` (incl. `/audit-logs/search/`), `/incidents/`, `/security-scans/`, `/security-notices/` |
+| Knowledge / Feedback | `/knowledge/categories/`, `/knowledge/articles/`, `/feedback/`, `/feedback-comments/`, `/feedback-checklist/` |
+| Org | `/ministries/`, `/departments/`, `/units/`, `/form-categories/`, `/form-types/`, `/form-fields/`, `/required-documents/` |
 
-### Feedback & Notifications
-
-| Method | Endpoint | Description |
-|---|---|---|
-| GET/POST | `/feedback/`, `/feedback-comments/` | User feedback reports |
-| GET | `/auth/feedback-status/` | Feedback stats summary |
-| GET/POST | `/notifications/` | In-app notifications |
-
-### Dashboard, Search & Public
-
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/dashboard/`, `/reports/stats/` | KPI + reporting data |
-| GET | `/search/` | Global full-text search |
-| GET | `/track/` | Public unauthenticated submission status lookup |
+WebSockets: `ws/chat/` and `ws/submissions/{id}/presence/`.
 
 ---
 
 ## Dynamic Form Builder
 
-The system includes a no-code form designer for digitizing PSC forms.
+A no-code designer for digitizing PSC forms.
 
-### How it works
+1. **Form Types** (`PSCFormType`) — one per PSC form; can be `is_digitized` with a `digitized_form_key`.
+2. **Form Fields** (`PSCFormField`) — ordered fields: `section_header` (`start_new_page=true` starts a page), `text`, `textarea`, `number`, `date`, `datetime`, `select`, `radio`, `checkbox`.
+3. **Multi-page rendering** — `MultiPageFormRenderer` splits pages at `section_header` + `start_new_page`.
+4. **Import** — `.xml` or `.json` bulk field definitions:
 
-1. **Form Types** (`PSCFormType`) — each corresponds to a PSC form (e.g. *PSC Form 5-1*). A form type can be marked `is_digitized` and given a `digitized_form_key`.
-2. **Form Fields** (`PSCFormField`) — ordered field definitions attached to a form type. Supported field types:
-
-   | Type | Description |
-   |---|---|
-   | `section_header` | Visual section divider; `start_new_page=true` starts a new form page |
-   | `text` | Single-line text input |
-   | `textarea` | Multi-line paragraph |
-   | `number` | Numeric input |
-   | `date` | Date picker |
-   | `datetime` | Date + time picker |
-   | `select` | Dropdown (choices: one per line) |
-   | `radio` | Radio button group |
-   | `checkbox` | Boolean yes/no toggle |
-
-3. **Multi-page rendering** — `MultiPageFormRenderer` splits a form into pages wherever a `section_header` with `start_new_page=true` appears; other section headers render as inline subheadings.
-
-4. **Import** — the Form Builder accepts `.xml` or `.json` bulk field-definition imports:
-
-   **XML:**
    ```xml
    <fields>
      <field>
@@ -577,83 +646,87 @@ The system includes a no-code form designer for digitizing PSC forms.
    </fields>
    ```
 
-   **JSON:**
    ```json
    { "fields": [ { "label": "Full Name", "field_key": "full_name", "field_type": "text", "is_required": true, "display_order": 10 } ] }
    ```
 
-5. **Responses** (`PSCFormResponse`) — user answers stored as a JSON blob keyed by `field_key`, linked to the submission.
+5. **Responses** (`PSCFormResponse`) — JSON keyed by `field_key`. Required digitized forms are validated server-side (`dynamic_form_validation.py`) and gate submission.
 
 ---
 
 ## Environment Variables
 
-Copy `.env.example` to `.env` and fill in all values before starting the stack.
+Copy `.env.example` to `.env`. Key variables:
 
 ```env
-# ── Django ────────────────────────────────────────────────────────────────────
-DJANGO_SECRET_KEY=change-me-to-a-long-random-string
+# Django
+DJANGO_SECRET_KEY=<long-random-secret>        # required — no fallback
 DJANGO_DEBUG=false
-DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,backend,web
-SECURE_SSL_REDIRECT=true
+DJANGO_ALLOWED_HOSTS=scdms.psc.gov.vu,localhost
 
-# ── Database ──────────────────────────────────────────────────────────────────
+# Database
 POSTGRES_DB=commission_decision
-POSTGRES_USER=postgres
-POSTGRES_PASSWORD=change-me
+POSTGRES_USER=scdms
+POSTGRES_PASSWORD=<strong-db-password>
 POSTGRES_HOST=db
 POSTGRES_PORT=5432
 
-# ── CORS ─────────────────────────────────────────────────────────────────────
-CORS_ALLOWED_ORIGINS=http://localhost:8080
+# CORS / SPA
+CORS_ALLOWED_ORIGINS=https://scdms.psc.gov.vu
+FRONTEND_URL=https://scdms.psc.gov.vu
 
-# ── Auth ─────────────────────────────────────────────────────────────────────
+# Security
 ALLOW_OPEN_REGISTRATION=false
 TWO_FACTOR_REQUIRED=false
+LOGIN_EMAIL_OTP_REQUIRED=true
+SESSION_COOKIE_SECURE=true
+CSRF_COOKIE_SECURE=true
+SECURE_SSL_REDIRECT=true
+SECURE_HSTS_SECONDS=31536000
 JWT_ACCESS_MINUTES=30
 JWT_REFRESH_DAYS=7
-SESSION_TRUST_HOURS=8
-
-# ── Brute-force protection ────────────────────────────────────────────────────
 AXES_FAILURE_LIMIT=5
 AXES_COOLOFF_HOURS=1
 
-# ── Email (SMTP) — development uses Mailpit (see Local SMTP below) ───────────
+# Email — SMTP only. Production: Brevo (set in Admin → System config, or SMTP_* here).
 EMAIL_BACKEND=tracker.email_backend.DynamicEmailBackend
 DEFAULT_FROM_EMAIL=PSC Tracker Dev <dev@localhost>
-SMTP_HOST=mailpit
-SMTP_PORT=1025
-SMTP_TLS=false
-SMTP_SSL=false
-SMTP_USER=
-SMTP_PASSWORD=
+# SMTP_HOST=smtp-relay.brevo.com
+# SMTP_PORT=587
+# SMTP_USER=<brevo-smtp-login>
+# SMTP_PASSWORD=<brevo-smtp-key>
+# SMTP_TLS=true
 
-# ── Celery / Redis ────────────────────────────────────────────────────────────
+# Redis / Celery / cache
 REDIS_PASSWORD=<strong-redis-password>
 CELERY_BROKER_URL=redis://:${REDIS_PASSWORD}@redis:6379/0
 CELERY_RESULT_BACKEND=redis://:${REDIS_PASSWORD}@redis:6379/0
+REDIS_CACHE_URL=redis://:${REDIS_PASSWORD}@redis:6379/1
+CACHE_ENABLED=true
 
-# ── Google Gemini (AI features) ────────────────────────────────────────────
-GEMINI_API_KEY=
+# AI
+GEMINI_API_KEY=<your-gemini-api-key>
 GEMINI_MODEL_HAIKU=gemini-3.5-flash-lite
 GEMINI_MODEL_SONNET=gemini-3.8-flash
+OPENAI_API_KEY=<your-openai-api-key>     # Whisper meeting transcription
+WHISPER_MODEL=whisper-1
 
-# ── Monitoring (optional) ─────────────────────────────────────────────────────
+# Backups
+BACKUP_ENCRYPTION_KEY=<fernet-key>       # required for any cloud upload
+
+# Monitoring
 SENTRY_DSN=
 SENTRY_ENVIRONMENT=production
 
-# ── Web ───────────────────────────────────────────────────────────────────────
-WEB_PORT=8080
+# Web
+WEB_PORT=443
 ```
+
+Many runtime switches live in `SystemSetting` and are edited in the admin UI instead of `.env`. Examples: SMTP settings, `AI_*` privacy switches, `DG_EMAIL_APPROVAL_ENABLED`, minutes review days, `BACKUP_SCHEDULE`, and the Google Drive/MEGA connections. Render.com variables are documented in `.env.example` and `docs/deployment-render.md`.
 
 ---
 
 ## Running with Docker
-
-### Prerequisites
-
-- Docker Desktop (Windows/Mac) or Docker Engine + Compose plugin (Linux)
-- A populated `.env` file (see above)
 
 ### Start the full stack
 
@@ -661,35 +734,30 @@ WEB_PORT=8080
 docker compose up -d
 ```
 
-This starts seven services: `db`, `redis`, `mailpit`, `backend`, `celery_worker`, `celery_beat`, `web`.
+This starts seven services: `db`, `redis`, `mailpit`, `backend`, `celery_worker`, `celery_beat` and `web`. The app is at **http://localhost:8080** (`WEB_PORT`), and Mailpit's inbox is at **http://localhost:8025**.
 
-The application is available at **http://localhost:8080** (or the port set by `WEB_PORT`).
-
-### Production (TLS + public exposure)
+### Production
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 ```
 
-Adds TLS on `web` (host-managed `certbot` certificates, DNS-01). Served directly on the government network at `scdms.psc.gov.vu`. See **[docs/deployment-tls.md](docs/deployment-tls.md)**.
+See [docs/deployment-tls.md](docs/deployment-tls.md). For Render.com, see [docs/deployment-render.md](docs/deployment-render.md) and `render.yaml`.
 
-For **Render.com** (managed Postgres, Redis, Gunicorn API, static frontend), see **[docs/deployment-render.md](docs/deployment-render.md)** and the root **`render.yaml`** blueprint.
+### Deploying changes
 
-### Local SMTP (development)
+```bash
+sh scripts/deploy.sh
+```
 
-[Mailpit](https://github.com/axllent/mailpit) captures all outgoing mail so nothing is sent to real addresses.
+The script syncs locale bundles, prunes old images and build cache, rebuilds and restarts. For a single service:
 
-| Service | URL |
-|---------|-----|
-| Web inbox | **http://localhost:8025** |
-| SMTP (from your machine) | `localhost:1025` |
-| SMTP (from Docker backend) | `mailpit:1025` |
+```bash
+docker compose build backend && docker compose up -d backend celery_worker celery_beat
+docker compose build web && docker compose up -d web
+```
 
-Test: use **Forgot password** on the login page with a seeded user email, then open http://localhost:8025. Environment variables take priority over SMTP settings stored in the database (`SystemSetting`).
-
-**Console-only (no SMTP):** set `EMAIL_BACKEND=django.core.mail.backends.console.EmailBackend`.
-
-### First run — apply migrations and seed data
+### First run
 
 ```bash
 docker compose exec backend python manage.py migrate
@@ -697,34 +765,7 @@ docker compose exec backend python manage.py seed_tracker
 docker compose exec backend python manage.py createsuperuser
 ```
 
-### Common management commands
-
-```bash
-docker compose exec backend python manage.py makemigrations tracker --name "describe_change"
-docker compose exec backend python manage.py migrate tracker
-docker compose exec backend python manage.py shell
-docker compose exec backend python manage.py test tracker
-docker compose exec backend python manage.py backup_db
-```
-
-### Rebuilding after code changes
-
-For a full deploy (syncs locale bundles, rebuilds, restarts, and prunes the
-old images/build cache the rebuild just made obsolete — see `scripts/deploy.sh`):
-
-```bash
-sh scripts/deploy.sh
-```
-
-For a targeted rebuild of a single service, without pruning:
-
-```bash
-docker compose build backend && docker compose up -d backend
-docker compose build web && docker compose up -d web
-docker compose build && docker compose up -d
-```
-
-### Viewing logs
+### Logs
 
 ```bash
 docker compose logs -f backend
@@ -736,139 +777,144 @@ docker compose logs -f web
 
 ## Development Setup
 
-### Backend (local, without Docker)
+### Backend
 
 ```bash
 cd backend
 python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-
-# Point POSTGRES_HOST and CELERY_BROKER_URL in .env to a running Postgres/Redis instance.
-docker compose up -d mailpit     # optional: local mail capture
-
+docker compose up -d db redis mailpit
 python manage.py migrate
 python manage.py seed_tracker
 python manage.py runserver
+python manage.py test tracker
 ```
 
-### Frontend (local)
+### Frontend
 
 ```bash
 cd frontend
 npm install
-npm run dev       # Vite dev server at http://localhost:5173
+npm run dev       # http://localhost:5173, proxies /api to 127.0.0.1:8000
+npm run build     # verifies chunk layout, then builds
 ```
 
-The Vite dev server proxies `/api/*` to `http://127.0.0.1:8000` (see `vite.config.js`).
+---
+
+## Management Commands
+
+| Command | Purpose |
+|---|---|
+| `seed_tracker` | Base seed data |
+| `seed_public_holidays` | Seed Vanuatu public holidays (incl. in-lieu days) for future years |
+| `import_users` | Bulk-create users from CSV and email sign-in details |
+| `send_test_email` | Send a test email through the configured SMTP relay (refuses Mailpit in production) |
+| `send_smtp_test` | Low-level SMTP connectivity test |
+| `backup_db` / `decrypt_backup` | Create a backup / decrypt an encrypted cloud copy |
+| `verify_audit_log_integrity` | Walk the audit-log hash chain |
+| `purge_expired_data` / `purge_pilot_data` | Retention purge / remove pilot and training data |
+| `sync_ui_translations` / `sync_opsc_role_permissions` | Sync translations / role permissions |
+| `seed_opsc_training`, `seed_training_sitting`, `seed_csu_minutes_practice`, `seed_psc23_signing_exercise`, `seed_decision_tasks_practice`, `seed_minute_intake` | Training and practice data |
+| `seed_odu_forms`, `seed_report_*`, `seed_compliance_*`, `seed_hr_test_documents`, `seed_manager_beta` | Form and test data |
+| `renumber_agendas`, `merge_duplicate_ministries`, `reseed_ministries`, `rematerialize_compliance_stages`, `import_legacy_ccms` | Maintenance and migration utilities |
 
 ---
 
 ## Database Migrations
 
-Migrations live in `backend/tracker/migrations/` — **258 migrations** as of this writing (`0001` through `0247`). Early milestones:
-
-| Migration | What it adds |
-|---|---|
-| `0001_initial` | Core models (Submission, Meeting, Profile, Ministry, Department) |
-| `0003_roles_permissions` | RBAC system |
-| `0008_security*` | SecurityIncident, SecurityScan, AuditLog |
-| `0014_workflow_stage_expansion` | Extended WorkflowStage enum |
-| `0025_sop_updates_and_flying_minutes` | Flying Minutes meeting type |
-| `0034–0038_psc_form_*` | Dynamic form builder (PSCFormType/Field/Response) |
-| `0040_unit_principals_and_submission_assignment` | Unit principal roles |
-
-Recent milestones (`0204`–`0247`):
+Migrations live in `backend/tracker/migrations/`, numbered `0001` through `0331`. Recent milestones:
 
 | Range | What it adds |
 |---|---|
-| `0204–0230` | ODU restructure workflow, then Business Plan, Corporate Plan, Annual Report, and Special Skills Allowance submission types onboarded end-to-end (routing, required documents, reminders, field pagination) |
-| `0232` | Role model expansion (FR-05 roles) |
-| `0233` | Compliance case-management feature removed/simplified |
-| `0234` | Session PIN disabled system-wide (later re-enabled at the application layer) |
-| `0238` | `AIGenerationLog` — AI reliability/audit tracking |
-| `0239` | `IntegrityFlag` |
-| `0240–0242` | IPDU unit + Board Paper workflow built out |
-| `0244–0245` | Agenda status simplified to draft/with_chairman/circulated; agenda sections renumbered |
-| `0246` | `SubmissionPrivateNote` — Commissioner private prep notes |
-| `0247` | Chairman-review timestamp fields on Minutes — the Secretary/Chairman/Commissioner minutes approval chain |
+| `0204–0247` | ODU restructure, plan/report types, IPDU, agenda simplification, private notes, minutes approval chain |
+| `0249` | Audit-log hash chain backfill |
+| `0255+` | Applicant tracking codes |
+| later | Chat, compliance edit delegation, DG emailed approval, email OTP, flying agenda, VIPAM paper, review comments, Deputy Secretary |
+| `0314` | Decision holds and actioning before signing |
+| `0331` | Public holidays observed in lieu |
 
 ### Conventions
 
-- Idempotent SQL uses `RunSQL("ALTER TABLE ... ADD COLUMN IF NOT EXISTS ...")` paired with `SeparateDatabaseAndState` to keep migration state in sync without failing on re-runs.
-- Seed migrations use `RunPython` with an explicit `reverse_code=migrations.RunPython.noop`.
+- Idempotent SQL uses `RunSQL("ALTER TABLE ... ADD COLUMN IF NOT EXISTS ...")` with `SeparateDatabaseAndState`. Migrations must be replay-safe on a fresh database.
+- Seed migrations use `RunPython` with `reverse_code=migrations.RunPython.noop` and must not overwrite admin customisations.
 
 ---
 
 ## Frontend Routes
 
-All routes except the auth group require an authenticated session (`RequireAuth` — which also gates on: not locked → password not force-expired → session PIN set).
+All routes except the public group require an authenticated session (`RequireAuth`).
 
 ### Public
 
 | Path | Page |
 |---|---|
-| `/auth/login` | Login |
+| `/auth/login` | Login (username or email) |
 | `/auth/reset-password`, `/auth/reset-password/confirm` | Password reset |
-| `/auth/2fa` | TOTP verification step |
-| `/auth/totp-setup` | Authenticator app setup wizard |
-| `/auth/set-pin` | Mandatory session PIN setup |
-| `/auth/lock` | Session lock / PIN unlock screen |
-| `/track` | Public submission status lookup |
+| `/auth/forgot-pin`, `/auth/forgot-pin/confirm` | PIN reset |
+| `/auth/2fa`, `/auth/totp-setup` | TOTP step / setup |
+| `/auth/set-pin`, `/auth/lock` | PIN setup / lock screen |
+| `/track` | Public tracking |
+| `/dg-approval/:token` | DG approval |
 
-### Protected — Submissions & Dashboards
+### Submissions, Dashboards & Tools
 
 | Path | Page |
 |---|---|
 | `/` | PSC Dashboard |
-| `/submissions`, `/submissions/new`, `/submissions/:id` | Submission log, create, detail |
+| `/submissions`, `/submissions/new`, `/submissions/:id` | Submissions |
 | `/reports`, `/reports/templates` | Reports |
-| `/intelligence`, `/intelligence/dashboards[/:id]`, `/intelligence/reports`, `/intelligence/flags`, `/intelligence/rules`, `/intelligence/automations` | BI / Intelligence suite |
-| `/analytics`, `/executive-dashboard`, `/workload`, `/pending-decisions`, `/ministry-performance`, `/implementation`, `/annual-report` | Dashboard surfaces |
+| `/intelligence`, `/intelligence/dashboards[/:id]`, `/intelligence/reports`, `/intelligence/flags`, `/intelligence/rules`, `/intelligence/automations` | Intelligence suite |
+| `/workload`, `/pending-decisions`, `/ministry-performance`, `/implementation`, `/annual-report` | Dashboard surfaces |
 | `/calendar` | Commission Calendar |
-| `/audit-trail` | Audit Trail Explorer |
-| `/wiki`, `/wiki/:slug` | Knowledge Base |
+| `/chat` | Staff chat |
+| `/audit-trail` | Audit Trail |
+| `/wiki`, `/wiki/:slug`, `/guide/hr-manager`, `/guide/unit-manager`, `/guide/secretary` | Knowledge base and guides |
 | `/feedback/checklist` | Feedback checklist |
+| `/meetings/capture` | Meeting recording |
 
-### Protected — Commission Secretariat
+### Commission Secretariat
 
 | Path | Page |
 |---|---|
-| `/secretariat/meeting-room` | Meeting Room Hub |
+| `/secretariat/meeting-room`, `/secretariat/meeting-room/minutes-pipeline`, `/secretariat/meeting-room/logitech-guide` | Meeting Room Hub |
 | `/secretariat/meetings`, `/secretariat/meetings/:meetingId/minutes`, `/secretariat/meetings/:meetingId/workspace` | Sittings, Minutes editor, Sitting Workspace |
-| `/secretariat/agenda`, `/secretariat/agenda/my-notes`, `/secretariat/agenda/sitting-pack` | Agenda management, My Notes, Sitting Pack |
-| `/secretariat/minutes` | Minutes index |
-| `/secretariat/minute-intake[/:meetingId]` | Minute intake |
-| `/secretariat/decisions` | Decision tracking |
-| `/secretariat/deferred-agenda` | Deferred agenda items |
-| `/secretariat/tasks` | Commission task allocation |
-| `/secretariat/notifications` | Notification centre |
+| `/secretariat/agenda`, `/secretariat/agenda/my-notes`, `/secretariat/agenda/sitting-pack` | Agenda, My Notes, Sitting Pack |
+| `/secretariat/minutes`, `/secretariat/minute-intake[/:meetingId]` | Minutes, Minute intake |
+| `/secretariat/decisions`, `/secretariat/deferred-agenda`, `/secretariat/tasks` | Decisions, deferrals, task allocation |
+| `/secretariat/implementation-report` | Decision Implementation Report |
+| `/secretariat/notifications` | Notifications |
 
-### Protected — Admin
+### Admin
 
 | Path | Page |
 |---|---|
-| `/admin/roles-permissions` | Users + roles management |
-| `/admin/ministries-departments` | Organisation structure |
-| `/admin/form-types`, `/admin/form-types/:formTypeId/builder` | Form type registry + Dynamic form builder |
-| `/admin/agenda-sections` | Agenda section configuration |
-| `/admin/api-keys` | API key management |
-| `/admin/system-config` | System configuration |
-| `/admin/email-templates`, `/admin/letter-templates` | Templated communications |
-| `/admin/daily-brief` | Daily brief configuration |
-| `/admin/ui-translations` | UI translation management |
-| `/admin/security` | Security settings and notices |
-| `/admin/feedback` | Feedback management |
-| `/admin/knowledge-base`, `/admin/knowledge-base/new`, `/admin/knowledge-base/edit/:slug` | Knowledge Base admin |
-| `/admin/backup-restore` | Backup and restore |
-| `/admin/trash` | Soft-delete recovery |
-| `/ai-reliability`, `/integrity-flags` | AI reliability + integrity flag review |
+| `/admin-panel` | Admin panel (incl. SMTP/email screen) |
+| `/admin/roles-permissions`, `/admin/ministries-departments` | Users, roles, organisation |
+| `/admin/form-types`, `/admin/form-types/:formTypeId/builder`, `/admin/agenda-sections` | Forms and agenda config |
+| `/admin/api-keys`, `/admin/system-config`, `/admin/security` | Keys, settings, security |
+| `/admin/email-templates`, `/admin/letter-templates`, `/admin/daily-brief`, `/admin/ui-translations` | Communications and translations |
+| `/admin/feedback`, `/admin/knowledge-base[/new \| /edit/:slug]` | Feedback, knowledge base admin |
+| `/admin/backup-restore`, `/admin/trash` | Backups, soft-delete recovery |
+| `/ai-reliability`, `/integrity-flags` | AI reliability, integrity flags |
 
-### Protected — Account & Misc
+### Account
 
 | Path | Page |
 |---|---|
-| `/pages/account` | Account settings (PIN, 2FA, inactivity-lock preference, signature) |
+| `/pages/account` | Account settings (PIN, 2FA, inactivity lock, signature, appearance) |
 | `/404` | Not found |
 
 ---
+
+## Further Documentation
+
+- `docs/email-brevo.md` — Brevo SMTP setup and cutover
+- `docs/ai-claude.md`, `backend/tracker/ai/AI_STANDARDS.md` — AI features and standards
+- `docs/deployment-tls.md`, `docs/deployment-render.md` — deployment
+- `docs/deployment-backup-encryption.md`, `docs/deployment-google-drive-backup.md`, `docs/deployment-mega-backup.md` — backups
+- `docs/SCDMS_API_DOCUMENTATION.md` — API documentation
+- `docs/user-guide*.qmd`, `docs/training/`, `docs/exercises/` — user guides and training material
+- `docs/audit/` — enterprise readiness audit and findings register
+- `docs/coc/`, `docs/briefing/` — Certificate of Compliance application and Commissioner briefing
+- `docs/request-timing.md`, `docs/ui-translations.md` — operations notes
