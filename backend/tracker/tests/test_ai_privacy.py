@@ -241,3 +241,64 @@ class GateTests(PrivacyTestBase):
         self.assertIsNone(reply)
         self.assertEqual(err, privacy.SENSITIVE_MESSAGE)
         self.assertEqual(client.models.calls, [])
+
+
+class HealthAndMedicalTests(PrivacyTestBase):
+    """4. Health Commission and 12. Medical Claim are kept out like discipline cases."""
+
+    def _meeting(self):
+        from datetime import timedelta
+
+        from tracker.models import Meeting, MeetingStatus
+
+        return Meeting.objects.create(
+            title="Privacy Sitting", date=timezone.now().date() + timedelta(days=30),
+            time="09:00", venue="Boardroom", status=MeetingStatus.SCHEDULED,
+        )
+
+    def assert_reference_blocked(self, ref):
+        privacy.clear_caches()
+        client = self.patched_client()
+        _t, err = claude_client.complete_text_with_error(system="s", user=f"Paper {ref}")
+        self.assertEqual(err, privacy.SENSITIVE_MESSAGE)
+        self.assertEqual(client.models.calls, [])
+
+    def test_lodge_time_categories_block(self):
+        for ref, cat in (("PSC-HC-1", "health_commission"), ("PSC-MC-1", "medical_claim")):
+            with self.subTest(cat=cat):
+                sub = self.make_submission(ref, agenda_category=cat)
+                self.assertEqual(privacy.gate("submission_executive_brief", sub), privacy.SENSITIVE_MESSAGE)
+                self.assert_reference_blocked(ref)
+
+    def test_form_type_category_blocks_when_none_chosen_at_lodge(self):
+        from tracker.models import PSCFormType
+
+        PSCFormType.objects.create(code="PSC 9-MED", name="Medical Claim", agenda_category="medical_claim")
+        sub = self.make_submission("PSC-MC-2", form_type_code="psc 9-med")
+        self.assertEqual(privacy.gate("D3_case_assistant", sub), privacy.SENSITIVE_MESSAGE)
+        self.assert_reference_blocked("PSC-MC-2")
+
+    def test_lodge_time_choice_wins_over_form_type(self):
+        from tracker.models import PSCFormType
+
+        PSCFormType.objects.create(code="PSC 9-MED2", name="Medical Claim", agenda_category="medical_claim")
+        sub = self.make_submission("PSC-OK-9", form_type_code="PSC 9-MED2", agenda_category="contract")
+        self.assertIsNone(privacy.gate("submission_executive_brief", sub))
+
+    def test_placement_in_health_section_blocks(self):
+        from tracker.models import AgendaItem
+
+        sub = self.make_submission("PSC-HC-3", agenda_category="other")
+        self.assertIsNone(privacy.gate("submission_executive_brief", sub))
+        AgendaItem.objects.create(meeting=self._meeting(), submission=sub, category="health_commission", sequence=1)
+        self.assertEqual(privacy.gate("submission_executive_brief", sub), privacy.SENSITIVE_MESSAGE)
+        self.assert_reference_blocked("PSC-HC-3")
+
+    def test_other_categories_still_go_through(self):
+        sub = self.make_submission("PSC-OK-8", agenda_category="appointment")
+        self.assertIsNone(privacy.gate("submission_executive_brief", sub))
+        privacy.clear_caches()
+        client = self.patched_client()
+        _t, err = claude_client.complete_text_with_error(system="s", user="Paper PSC-OK-8")
+        self.assertIsNone(err)
+        self.assertEqual(len(client.models.calls), 1)
