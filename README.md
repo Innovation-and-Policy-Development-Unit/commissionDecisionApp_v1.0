@@ -102,7 +102,7 @@ It also runs the Commission's agenda and minutes process end to end (including f
 
 **Network segmentation** (`docker-compose.yml`): two isolated bridge networks. `internal` carries `db` and `redis` and is marked `internal: true` — no outbound internet access, even if a container on it were compromised. `app` carries `web` ↔ `backend` and gives `celery_worker` its outbound path (AI providers, SMTP relay, cloud backup). Only `web` is published to the host.
 
-**Production overlay** (`docker-compose.prod.yml`): adds TLS on `web` (Let's Encrypt certificates issued on the host with `certbot` + DNS-01, mounted read-only), switches nginx to `frontend/nginx-docker-ssl.conf` (currently serving `opsc-scdms.org`), and forces `AUTO_SEED=0` so production never reseeds demo data. nginx logs request timings (`docs/request-timing.md`).
+**Production overlay** (`docker-compose.prod.yml`): adds TLS on `web` (Let's Encrypt certificates issued on the host with `certbot` + DNS-01, mounted read-only), switches nginx to `frontend/nginx-docker-ssl.conf` (production domain: `scdms.psc.gov.vu`), and forces `AUTO_SEED=0` so production never reseeds demo data. nginx logs request timings (`docs/request-timing.md`).
 
 **Locale bundles**: the backend's Docker build context is `./backend` only, so it can't see `frontend/src/i18n/locales/`. `backend/tracker/i18n_utils.py` reads the `backend/locale_bundles/` copy instead. `scripts/deploy.sh` regenerates it via `scripts/sync-locale-bundles.sh`; if you rebuild by hand, run that script first and commit the result, or new UI text won't reach server-generated content.
 
@@ -662,7 +662,7 @@ Copy `.env.example` to `.env`. Key variables:
 # Django
 DJANGO_SECRET_KEY=<long-random-secret>        # required — no fallback
 DJANGO_DEBUG=false
-DJANGO_ALLOWED_HOSTS=opsc-scdms.org,localhost
+DJANGO_ALLOWED_HOSTS=scdms.psc.gov.vu,localhost
 
 # Database
 POSTGRES_DB=commission_decision
@@ -672,8 +672,8 @@ POSTGRES_HOST=db
 POSTGRES_PORT=5432
 
 # CORS / SPA
-CORS_ALLOWED_ORIGINS=https://opsc-scdms.org
-FRONTEND_URL=https://opsc-scdms.org
+CORS_ALLOWED_ORIGINS=https://scdms.psc.gov.vu
+FRONTEND_URL=https://scdms.psc.gov.vu
 
 # Security
 ALLOW_OPEN_REGISTRATION=false
