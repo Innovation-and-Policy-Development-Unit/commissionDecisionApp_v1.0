@@ -1129,6 +1129,15 @@ def generate_submission_brief(self, submission_id: int, force: bool = False):
         return
 
     from .ai.claude_client import ai_enabled, complete_json_with_error, get_model_id, is_retryable_ai_error
+    from .ai import privacy
+
+    blocked = privacy.gate("submission_executive_brief", submission)
+    if blocked:
+        _mark_submission_brief_failed(submission, f"AI brief not generated: {blocked}")
+        log_ai_call(feature=FEATURE_SUBMISSION_BRIEF, submission_id=submission_id,
+                    status=AIGenerationLog.Status.FAILED, error_detail=blocked)
+        app_log.info("BRIEF_BLOCKED | Submission %s | %s", submission_id, blocked)
+        return
 
     if not ai_enabled():
         _mark_submission_brief_failed(
@@ -1355,6 +1364,14 @@ def generate_dg_brief(self, submission_id: int):
     def fail(detail):
         Submission.objects.filter(pk=submission_id).update(ai_dg_brief_status="failed")
         app_log.error("DG_BRIEF_FAIL | Submission %s | %s", submission_id, detail)
+
+    from .ai import privacy
+
+    blocked = privacy.gate("dg_approval_brief", submission)
+    if blocked:
+        log_ai_call(feature=FEATURE_DG_BRIEF, submission_id=submission_id,
+                    status=AIGenerationLog.Status.FAILED, error_detail=blocked)
+        return fail(blocked)
 
     if not ai_enabled():
         log_ai_call(feature=FEATURE_DG_BRIEF, submission_id=submission_id,

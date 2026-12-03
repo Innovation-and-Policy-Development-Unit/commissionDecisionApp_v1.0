@@ -122,6 +122,11 @@ def generate_case_chat_reply(
     *, submission, history: list[dict[str, str]], question: str,
 ) -> tuple[str | None, str | None]:
     """Returns (reply, error)."""
+    from . import privacy
+
+    blocked = privacy.gate("D3_case_assistant", submission)
+    if blocked:
+        return None, blocked
     if not ai_enabled():
         return None, "AI assistant is disabled (GEMINI_API_KEY not configured)."
 
@@ -176,6 +181,11 @@ def _sanitize_questions(data: Any) -> list[dict[str, str]]:
 
 def generate_review_questions(submission) -> tuple[list[dict[str, str]] | None, str | None]:
     """Returns (questions, error)."""
+    from . import privacy
+
+    blocked = privacy.gate("D3_case_assistant", submission)
+    if blocked:
+        return None, blocked
     if not ai_enabled():
         return None, "GEMINI_API_KEY is not configured."
     data, err = complete_json_with_error(

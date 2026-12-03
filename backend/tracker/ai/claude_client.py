@@ -113,7 +113,11 @@ def get_gemini_client():
 
 
 def ai_enabled() -> bool:
-    return bool(resolve_gemini_api_key())
+    # The master switch (Administration → System config) turns every AI feature
+    # off without removing the key; callers already fall back when this is False.
+    from . import privacy
+
+    return bool(resolve_gemini_api_key()) and privacy.ai_master_enabled()
 
 
 def get_model_id(tier: ModelTier = "haiku") -> str:
@@ -173,28 +177,38 @@ def complete_text_with_error(
     user: str,
     tier: ModelTier = "haiku",
     max_tokens: int = 8192,
+    _json_output: bool = False,
 ) -> tuple[str | None, str | None]:
     """Returns (text, error_message). On success error is None."""
+    from . import privacy
+
+    if not privacy.ai_master_enabled():
+        return None, privacy.DISABLED_MESSAGE
+    try:
+        privacy.check_egress([system, user])
+    except privacy.EgressBlocked as exc:
+        return None, str(exc)
     client = get_gemini_client()
     if client is None:
         return None, "GEMINI_API_KEY is not set"
     model = get_model_id(tier)
+    masker = privacy.Masker()
 
     try:
         from google.genai import types
 
         response = client.models.generate_content(
             model=model,
-            contents=user,
+            contents=masker.mask(user),
             config=types.GenerateContentConfig(
-                system_instruction=system,
+                system_instruction=masker.mask(system),
                 max_output_tokens=max_tokens,
             ),
         )
         text = _extract_text(response)
         if not text:
             return None, f"Gemini returned empty content (model={model})"
-        return text, None
+        return masker.unmask(text, json_safe=_json_output), None
     except Exception as exc:
         logger.exception("GEMINI_TEXT_FAIL | model=%s | %s", model, exc)
         return None, _api_error_message(exc)
@@ -226,7 +240,9 @@ def complete_json_with_error(
         f"{system.strip()}\n\n"
         "Respond with valid JSON only. No markdown code fences or commentary."
     )
-    text, err = complete_text_with_error(system=sys, user=user, tier=tier, max_tokens=max_tokens)
+    text, err = complete_text_with_error(
+        system=sys, user=user, tier=tier, max_tokens=max_tokens, _json_output=True
+    )
     if err:
         return None, err
     try:
@@ -259,11 +275,23 @@ def complete_json_with_images(
     max_tokens: int = 8192,
 ) -> tuple[Any | None, str | None]:
     """Vision: images as list of (media_type, base64_data). Returns parsed JSON."""
+    from . import privacy
+
+    if not privacy.ai_master_enabled():
+        return None, privacy.DISABLED_MESSAGE
+    # Page images can't be masked, so they only go out if an admin allows it.
+    if not privacy.images_allowed():
+        return None, privacy.IMAGES_MESSAGE
+    try:
+        privacy.check_egress([system, user_text])
+    except privacy.EgressBlocked as exc:
+        return None, str(exc)
     client = get_gemini_client()
     if client is None:
         return None, "GEMINI_API_KEY is not set"
     if not images:
         return None, "No images provided for vision extraction"
+    masker = privacy.Masker()
 
     try:
         from google.genai import types
@@ -271,9 +299,9 @@ def complete_json_with_images(
         parts: list[types.Part] = []
         for media_type, b64 in images[:10]:
             parts.append(types.Part.from_bytes(data=base64.b64decode(b64), mime_type=media_type))
-        parts.append(types.Part.from_text(text=user_text))
+        parts.append(types.Part.from_text(text=masker.mask(user_text)))
 
-        sys = (
+        sys = masker.mask(
             f"{system.strip()}\n\n"
             "Respond with valid JSON only. No markdown code fences or commentary."
         )
@@ -289,7 +317,7 @@ def complete_json_with_images(
         text = _extract_text(response)
         if not text:
             return None, f"Gemini returned empty content (model={model})"
-        return _parse_json_text(text), None
+        return _parse_json_text(masker.unmask(text, json_safe=True)), None
     except Exception as exc:
         logger.exception("GEMINI_VISION_FAIL | %s", exc)
         return None, _api_error_message(exc)
@@ -303,10 +331,19 @@ def complete_chat_with_error(
     max_tokens: int = 4096,
 ) -> tuple[str | None, str | None]:
     """Multi-turn chat. messages: [{\"role\": \"user\"|\"assistant\", \"content\": \"...\"}, ...]."""
+    from . import privacy
+
+    if not privacy.ai_master_enabled():
+        return None, privacy.DISABLED_MESSAGE
+    try:
+        privacy.check_egress([system, *[m.get("content", "") for m in messages]])
+    except privacy.EgressBlocked as exc:
+        return None, str(exc)
     client = get_gemini_client()
     if client is None:
         return None, "GEMINI_API_KEY is not set"
     model = get_model_id(tier)
+    masker = privacy.Masker()
 
     try:
         from google.genai import types
@@ -314,7 +351,7 @@ def complete_chat_with_error(
         contents = [
             types.Content(
                 role="user" if m.get("role") == "user" else "model",
-                parts=[types.Part.from_text(text=m.get("content", ""))],
+                parts=[types.Part.from_text(text=masker.mask(m.get("content", "")))],
             )
             for m in messages
         ]
@@ -322,14 +359,14 @@ def complete_chat_with_error(
             model=model,
             contents=contents,
             config=types.GenerateContentConfig(
-                system_instruction=system,
+                system_instruction=masker.mask(system),
                 max_output_tokens=max_tokens,
             ),
         )
         text = _extract_text(response)
         if not text:
             return None, f"Gemini returned empty content (model={model})"
-        return text, None
+        return masker.unmask(text), None
     except Exception as exc:
         logger.exception("GEMINI_CHAT_FAIL | model=%s | %s", model, exc)
         return None, _api_error_message(exc)
