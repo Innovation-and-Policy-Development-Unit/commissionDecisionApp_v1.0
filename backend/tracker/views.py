@@ -12040,7 +12040,10 @@ class BackupViewSet(viewsets.ViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         for row in rows:
-            if not isinstance(row, dict) or not {"model", "pk", "fields"} <= row.keys():
+            # "pk" is optional: backups are written with --natural-primary, which
+            # makes Django omit it for models that define a natural key
+            # (e.g. auth.Group), and loaddata resolves those rows by natural key.
+            if not isinstance(row, dict) or not {"model", "fields"} <= row.keys():
                 return Response(
                     {"detail": "Backup content is not a valid Django fixture."},
                     status=status.HTTP_400_BAD_REQUEST,

@@ -84,6 +84,28 @@ class BackupRestoreTests(TestCase):
         )
         self.assertEqual(res.status_code, 400)
 
+    def test_natural_primary_rows_without_pk_are_accepted(self):
+        """backup_db dumps with --natural-primary, so natural-key models such
+        as auth.Group come out with no "pk"; those backups must restore."""
+        self.client.force_authenticate(user=self.admin)
+        rows = json.loads(VALID_FIXTURE) + [
+            {"model": "auth.group", "fields": {"name": "Natural Key Group", "permissions": []}},
+        ]
+        f = SimpleUploadedFile("backup.json", json.dumps(rows).encode(), content_type="application/json")
+        res = self.client.post(
+            "/api/backup/restore/", {"file": f, "confirm": "RESTORE"}, format="multipart",
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+
+    def test_row_without_fields_rejected(self):
+        self.client.force_authenticate(user=self.admin)
+        bad = json.dumps([{"model": "tracker.ministry", "pk": 1}])
+        f = SimpleUploadedFile("backup.json", bad.encode(), content_type="application/json")
+        res = self.client.post(
+            "/api/backup/restore/", {"file": f, "confirm": "RESTORE"}, format="multipart",
+        )
+        self.assertEqual(res.status_code, 400)
+
     def test_valid_upload_with_confirmation_succeeds(self):
         self.client.force_authenticate(user=self.admin)
         f = SimpleUploadedFile("backup.json", VALID_FIXTURE.encode(), content_type="application/json")
