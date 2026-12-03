@@ -45,7 +45,7 @@ A full-stack web application for the **Public Service Commission (PSC) of Vanuat
 | AI features | Google Gemini (`google-genai`), with an OpenAI-compatible fallback path |
 | Report/notebook generation | pandas, Jupyter/nbclient, Quarto, Typst |
 | OCR / PDF processing | PyMuPDF, pypdf, pytesseract |
-| Transactional email | Resend API (prod) / Mailpit (dev SMTP catcher) |
+| Transactional email | SMTP relay via Brevo (prod) / Mailpit (dev SMTP catcher) |
 | Web push | pywebpush |
 | API schema | drf-spectacular (OpenAPI 3) |
 | Security tooling | bandit, pip-audit, nh3 (HTML sanitization) |
@@ -627,7 +627,6 @@ SMTP_TLS=false
 SMTP_SSL=false
 SMTP_USER=
 SMTP_PASSWORD=
-RESEND_API_KEY=
 
 # ── Celery / Redis ────────────────────────────────────────────────────────────
 REDIS_PASSWORD=<strong-redis-password>

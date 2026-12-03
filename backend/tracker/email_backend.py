@@ -1,9 +1,12 @@
+import logging
 import os
 import re
 
 from django.core.mail.backends.smtp import EmailBackend as SMTPEmailBackend
 
 from .models import SystemSetting
+
+logger = logging.getLogger("scdms.app")
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -170,12 +173,17 @@ def send_smtp_message(
             pass
 
 
-def email_config_diagnostics() -> dict:
-    """Active email provider summary (Resend or SMTP)."""
-    from .resend_backend import resend_config_diagnostics, uses_resend
+# Hosts that only catch mail (Mailpit in dev, or an unconfigured default). In
+# production nothing sent here reaches anyone.
+_CATCHER_HOSTS = {"mailpit", "localhost", "127.0.0.1", "::1", ""}
 
-    if uses_resend():
-        return resend_config_diagnostics()
+
+def is_catcher_host(host: str | None) -> bool:
+    return (host or "").strip().lower() in _CATCHER_HOSTS
+
+
+def email_config_diagnostics() -> dict:
+    """Active email configuration summary (SMTP)."""
     diag = smtp_config_diagnostics()
     diag["provider"] = "smtp"
     return diag
@@ -207,6 +215,8 @@ def smtp_config_diagnostics() -> dict:
         "env_user_set": bool(env_cfg and env_cfg.get("username")),
         "env_password_set": bool(env_cfg and env_cfg.get("password")),
         "admin_password_set": bool(db_cfg.get("password")),
+        # True when mail is going to a catcher: it will not reach any recipient.
+        "mail_goes_nowhere": is_catcher_host(active.get("host")),
     }
 
 
@@ -233,4 +243,21 @@ class DynamicEmailBackend(SMTPEmailBackend):
         self.password = cfg["password"]
         self.use_tls = cfg["use_tls"]
         self.use_ssl = cfg["use_ssl"]
+        self._warn_if_catcher(cfg)
         return super().open()
+
+    @staticmethod
+    def _warn_if_catcher(cfg: dict) -> None:
+        """Say so loudly when production mail is aimed at a catcher.
+
+        Removing the old mail provider without entering a real relay would
+        otherwise leave OTP codes and approval links silently going nowhere.
+        """
+        from django.conf import settings
+
+        if not settings.DEBUG and is_catcher_host(cfg.get("host")):
+            logger.error(
+                "EMAIL_GOES_NOWHERE | SMTP host %r only catches mail; configure the "
+                "relay under Administration → System config (docs/email-brevo.md).",
+                cfg.get("host"),
+            )
