@@ -7,8 +7,9 @@ because DCDT raised the concern that case data leaves the country for the
 model provider. It provides:
 
 * a master switch and per-feature switches (admin-editable, no redeploy);
-* an egress block for sensitive cases (compliance / discipline) — any outgoing
-  text that mentions one of their reference numbers is refused;
+* an egress block for sensitive cases — compliance / discipline, Health
+  Commission and medical claims — any outgoing text that mentions one of
+  their reference numbers is refused;
 * a switch for sending document images/PDFs (off by default);
 * pseudonymisation: people's names, emails, phone numbers and ID numbers are
   swapped for tokens like ``[PERSON_1]`` before sending, and swapped back in
@@ -41,11 +42,15 @@ KEY_BLOCK_SENSITIVE = "AI_BLOCK_SENSITIVE_CASES"
 KEY_DISABLED_FEATURES = "AI_DISABLED_FEATURES"
 
 SENSITIVE_UNITS = ("compliance",)
-SENSITIVE_AGENDA_CATEGORIES = ("discipline_compliance",)
+# Agenda sections whose papers never go to external AI: 3. Discipline /
+# Compliance, 4. Health Commission and 12. Medical Claim. A paper counts as in
+# one of these if its lodge-time category says so, if it has none and its form
+# type's category says so, or if it has been placed in one on an agenda.
+SENSITIVE_AGENDA_CATEGORIES = ("discipline_compliance", "health_commission", "medical_claim")
 
 SENSITIVE_MESSAGE = (
-    "Not sent to the AI service: this is a compliance / discipline case, which "
-    "is kept out of external AI processing."
+    "Not sent to the AI service: this is a compliance / discipline, health or "
+    "medical case, which is kept out of external AI processing."
 )
 IMAGES_MESSAGE = (
     "Document images are not sent to the external AI service "
@@ -120,9 +125,56 @@ def sensitive_reason(submission) -> str | None:
         return None
     if (getattr(submission, "routed_unit", "") or "") in SENSITIVE_UNITS:
         return SENSITIVE_MESSAGE
-    if (getattr(submission, "agenda_category", "") or "") in SENSITIVE_AGENDA_CATEGORIES:
+    if _submission_categories(submission) & set(SENSITIVE_AGENDA_CATEGORIES):
         return SENSITIVE_MESSAGE
     return None
+
+
+def _submission_categories(submission) -> set[str]:
+    """Every agenda section this submission belongs to, on any of the three readings."""
+    cats: set[str] = set()
+    own = (getattr(submission, "agenda_category", "") or "").strip().lower()
+    if own:
+        cats.add(own)
+    try:
+        from ..models import AgendaItem, PSCFormType
+
+        code = (getattr(submission, "form_type_code", "") or "").strip()
+        if not own and code:
+            ft = PSCFormType.objects.filter(code__iexact=code).values_list("agenda_category", flat=True).first()
+            if ft:
+                cats.add(ft.strip().lower())
+        if getattr(submission, "pk", None):
+            cats.update(
+                (c or "").strip().lower()
+                for c in AgendaItem.objects.filter(submission_id=submission.pk).values_list("category", flat=True)
+            )
+    except Exception:
+        logger.exception("AI_PRIVACY | could not resolve agenda categories")
+    return cats
+
+
+def _sensitive_submission_q():
+    """Queryset filter matching every sensitive submission (same rules as sensitive_reason)."""
+    from django.db.models import Q
+
+    from ..models import PSCFormType
+
+    q = (
+        Q(routed_unit__in=SENSITIVE_UNITS)
+        | Q(agenda_category__in=SENSITIVE_AGENDA_CATEGORIES)
+        | Q(agenda_placements__category__in=SENSITIVE_AGENDA_CATEGORIES)
+    )
+    codes = PSCFormType.objects.filter(
+        agenda_category__in=SENSITIVE_AGENDA_CATEGORIES
+    ).values_list("code", flat=True)
+    by_form = Q()
+    for code in codes:
+        if code:
+            by_form |= Q(form_type_code__iexact=code)
+    if by_form:
+        q |= Q(agenda_category="") & by_form
+    return q
 
 
 def gate(slug: str, submission=None) -> str | None:
@@ -144,14 +196,12 @@ def _restricted_reference_regex():
         return _REF_CACHE["regex"]
     regex = None
     try:
-        from django.db.models import Q
-
         from ..models import Submission
 
         refs = list(
-            Submission.objects.filter(
-                Q(routed_unit__in=SENSITIVE_UNITS) | Q(agenda_category__in=SENSITIVE_AGENDA_CATEGORIES)
-            ).values_list("reference_number", flat=True)
+            Submission.objects.filter(_sensitive_submission_q())
+            .values_list("reference_number", flat=True)
+            .distinct()
         )
         if refs:
             regex = re.compile("|".join(re.escape(r) for r in sorted(refs, key=len, reverse=True)))
