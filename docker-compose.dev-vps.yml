@@ -3,8 +3,9 @@
 #
 #   docker compose --env-file .env.dev -f docker-compose.yml -f docker-compose.dev-vps.yml up -d --build
 #
-# Caddy in front: automatic HTTPS (Let's Encrypt), a password prompt on every
-# request, and noindex. Nothing else is reachable from the internet — the
+# Caddy in front: automatic HTTPS (Let's Encrypt), a public "moved to DCDT" notice,
+# a password-gated /dev-access that sets a 30-day access cookie for developers,
+# and noindex. Nothing else is reachable from the internet — the
 # base file's web (8080) and Mailpit (1025/8025) host ports are closed here;
 # Mailpit's inbox is reached through an SSH tunnel (docs/deployment-dev-vps.md).
 # Needs Docker Compose 2.24.4+ for !reset / !override.
@@ -19,8 +20,10 @@ services:
       DEV_DOMAIN: ${DEV_DOMAIN:?Set DEV_DOMAIN in .env.dev}
       DEV_BASIC_AUTH_USER: ${DEV_BASIC_AUTH_USER:?Set DEV_BASIC_AUTH_USER in .env.dev}
       DEV_BASIC_AUTH_HASH: ${DEV_BASIC_AUTH_HASH:?Set DEV_BASIC_AUTH_HASH in .env.dev}
+      DEV_ACCESS_TOKEN: ${DEV_ACCESS_TOKEN:?Set DEV_ACCESS_TOKEN in .env.dev}
     volumes:
       - ./deploy/dev-vps/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./deploy/dev-vps/notice:/srv/notice:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:

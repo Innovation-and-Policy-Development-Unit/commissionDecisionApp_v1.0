@@ -2944,12 +2944,6 @@ export function BackupTab() {
               folder in a government Microsoft 365 account&apos;s OneDrive. Sign in with the dedicated backup account,
               not your own.
             </p>
-            {cloudStatus.onedrive_configured === false && (
-              <p className="text-xs text-amber-700 dark:text-amber-300">
-                OneDrive is not set up on this server yet (the MS365_* settings are missing), so it cannot be connected.
-                See docs/deployment-onedrive-backup.md.
-              </p>
-            )}
             <button
               type="button"
               onClick={connectOnedrive}
