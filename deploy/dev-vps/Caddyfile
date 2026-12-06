@@ -1,13 +1,41 @@
 # Development copy of SCDMS at the old domain — see docs/deployment-dev-vps.md.
 # Seeded dummy data only; production is scdms.psc.gov.vu.
+#
+# Visitors see a notice that SCDMS has moved (deploy/dev-vps/notice/index.html)
+# instead of a password box. Developers open /dev-access once: it asks for the
+# dev password and, on success, sets a 30-day HttpOnly cookie holding
+# DEV_ACCESS_TOKEN. Requests carrying that cookie go to the app.
 
 {$DEV_DOMAIN}, www.{$DEV_DOMAIN} {
-	basic_auth {
-		{$DEV_BASIC_AUTH_USER} {$DEV_BASIC_AUTH_HASH}
-	}
 	header {
 		X-Robots-Tag "noindex, nofollow"
 		X-SCDMS-Environment "development"
 	}
-	reverse_proxy web:80
+
+	@dev_cookie header_regexp Cookie (^|;\s*)scdms_dev_access={$DEV_ACCESS_TOKEN}(;|$)
+	handle @dev_cookie {
+		# Drop any leftover dev password: CookieJWTAuthentication reads only the
+		# Authorization header when one is present and would ignore the login cookie.
+		reverse_proxy web:80 {
+			header_up -Authorization
+		}
+	}
+
+	handle /dev-access {
+		# route keeps this order: the cookie is set only after the password passes.
+		route {
+			basic_auth {
+				{$DEV_BASIC_AUTH_USER} {$DEV_BASIC_AUTH_HASH}
+			}
+			header Set-Cookie "scdms_dev_access={$DEV_ACCESS_TOKEN}; Path=/; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax"
+			redir * / 302
+		}
+	}
+
+	handle {
+		root * /srv/notice
+		header Cache-Control "no-store"
+		rewrite * /index.html
+		file_server
+	}
 }
