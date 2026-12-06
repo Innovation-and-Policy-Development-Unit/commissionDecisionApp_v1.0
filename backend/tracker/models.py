@@ -5792,3 +5792,33 @@ class MessageReaction(models.Model):
 
     def __str__(self):
         return f"{self.emoji} by {self.user_id} on message {self.message_id}"
+
+
+class AIOutboundRecord(models.Model):
+    """What one AI request sent to the external provider — after masking — or
+    why it was refused. Kept on the government server as a record of every
+    transfer, and so an administrator can show exactly what leaves SCDMS.
+    The text is stored as sent: personal details already swapped for tokens."""
+
+    class Status(models.TextChoices):
+        SENT = "sent", "Sent"
+        DRY_RUN = "dry_run", "Dry run (not sent)"
+        BLOCKED = "blocked", "Blocked (not sent)"
+        FAILED = "failed", "Sent, provider error"
+
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    feature = models.CharField(max_length=96, blank=True, help_text="AI module that made the request.")
+    model_id = models.CharField(max_length=96, blank=True)
+    status = models.CharField(max_length=12, choices=Status.choices, db_index=True)
+    reason = models.TextField(blank=True, help_text="Why it was blocked, or the provider error.")
+    system_text = models.TextField(blank=True, help_text="Instructions as sent (masked).")
+    user_text = models.TextField(blank=True, help_text="Content as sent (masked). Chat turns are joined.")
+    images_count = models.PositiveSmallIntegerField(default=0)
+    reply_text = models.TextField(blank=True, help_text="Provider's reply as received, before names were restored.")
+    masked_counts = models.JSONField(default=dict, blank=True, help_text="Tokens used per kind, e.g. {'PERSON': 3}.")
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.created_at:%Y-%m-%d %H:%M} {self.feature} {self.status}"

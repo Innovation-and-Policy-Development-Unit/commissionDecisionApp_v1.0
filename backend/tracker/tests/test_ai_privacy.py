@@ -424,3 +424,131 @@ class MaskingLayerTests(PrivacyTestBase):
                 for hit in privacy.possible_names(value):
                     offenders.append(f"{mod.name}.{name}: {hit}")
         self.assertEqual(offenders, [])
+
+
+class OutboundRecordTests(PrivacyTestBase):
+    """What leaves SCDMS is recorded as sent (masked), and dry run sends nothing."""
+
+    def records(self):
+        from tracker.models import AIOutboundRecord
+
+        return list(AIOutboundRecord.objects.order_by("id"))
+
+    def test_sent_request_is_recorded_masked_with_the_raw_reply(self):
+        self.patched_client(reply="About [PERSON_1].")
+        text, err = claude_client.complete_text_with_error(system="Summarise.", user="Marie Kalsakau applied.")
+        self.assertIsNone(err)
+        self.assertEqual(text, "About Marie Kalsakau.")
+        [rec] = self.records()
+        self.assertEqual(rec.status, "sent")
+        self.assertEqual(rec.user_text, "[PERSON_1] applied.")
+        self.assertNotIn("Kalsakau", rec.user_text + rec.system_text + rec.reply_text)
+        self.assertEqual(rec.reply_text, "About [PERSON_1].")
+        self.assertEqual(rec.masked_counts, {"PERSON": 1})
+        self.assertTrue(rec.feature)
+
+    def test_dry_run_records_and_sends_nothing_even_without_a_key(self):
+        SystemSetting.objects.create(key=privacy.KEY_DRY_RUN, value="true")
+        with mock.patch.object(claude_client, "get_gemini_client", return_value=None) as get_client:
+            text, err = claude_client.complete_chat_with_error(
+                system="Answer.", messages=[{"role": "user", "content": "Ask Marie Kalsakau"}],
+            )
+        get_client.assert_not_called()
+        self.assertIsNone(text)
+        self.assertEqual(err, privacy.DRY_RUN_MESSAGE)
+        [rec] = self.records()
+        self.assertEqual(rec.status, "dry_run")
+        self.assertIn("[user] Ask [PERSON_1]", rec.user_text)
+
+    def test_dry_run_turns_ai_features_on_without_a_key(self):
+        SystemSetting.objects.create(key=privacy.KEY_DRY_RUN, value="true")
+        with mock.patch.object(claude_client, "resolve_gemini_api_key", return_value=""):
+            self.assertTrue(claude_client.ai_enabled())
+
+    def test_blocked_request_is_recorded_with_reason_and_no_text(self):
+        client = self.patched_client()
+        _t, err = claude_client.complete_text_with_error(system="s", user="Approval for Rosalie Tabi.")
+        self.assertEqual(client.models.calls, [])
+        [rec] = self.records()
+        self.assertEqual(rec.status, "blocked")
+        self.assertEqual(rec.reason, err)
+        self.assertEqual(rec.user_text, "")
+
+    def test_recording_can_be_switched_off(self):
+        SystemSetting.objects.create(key=privacy.KEY_LOG_OUTBOUND, value="false")
+        self.patched_client()
+        claude_client.complete_text_with_error(system="s", user="Hello")
+        self.assertEqual(self.records(), [])
+
+
+class OutboundApiTests(PrivacyTestBase):
+    def setUp(self):
+        super().setUp()
+        from rest_framework.test import APIClient
+
+        self.api = APIClient()
+        self.admin = User.objects.create_superuser(username="privadmin", password="pass", email="a@x.vu")
+
+    def test_preview_shows_masked_text_and_tokens(self):
+        self.api.force_authenticate(self.admin)
+        res = self.api.post("/api/ai-outbound/preview/", {"text": "Mr Kalo Bebe, DOB: 14/03/1985."}, format="json")
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse(res.data["blocked"])
+        self.assertEqual(res.data["sent"], "Mr [PERSON_1], DOB: [DOB_1].")
+        self.assertEqual({t["original"] for t in res.data["tokens"]}, {"Kalo Bebe", "14/03/1985"})
+
+    def test_preview_reports_a_block(self):
+        self.api.force_authenticate(self.admin)
+        res = self.api.post("/api/ai-outbound/preview/", {"text": "Approval for Rosalie Tabi."}, format="json")
+        self.assertTrue(res.data["blocked"])
+        self.assertEqual(res.data["sent"], "")
+        self.assertEqual(res.data["possible_names"], ["Rosalie Tabi"])
+
+    def test_log_and_detail_list_records(self):
+        self.patched_client(reply="ok")
+        claude_client.complete_text_with_error(system="s", user="Marie Kalsakau applied.")
+        self.api.force_authenticate(self.admin)
+        res = self.api.get("/api/ai-outbound/")
+        self.assertEqual(res.data["count"], 1)
+        self.assertIn("dry_run", res.data["settings"])
+        detail = self.api.get(f"/api/ai-outbound/{res.data['results'][0]['id']}/")
+        self.assertEqual(detail.data["user_text"], "[PERSON_1] applied.")
+
+    def test_non_admins_cannot_see_the_log(self):
+        self.api.force_authenticate(self.officer)
+        self.assertEqual(self.api.get("/api/ai-outbound/").status_code, 403)
+        self.assertEqual(self.api.post("/api/ai-outbound/preview/", {"text": "x"}, format="json").status_code, 403)
+
+
+class FormAnswerMaskingTests(PrivacyTestBase):
+    """Form answers reach the AI as "  - key: value" lines with snake_case keys."""
+
+    def test_snake_case_labels_are_masked(self):
+        text = (
+            "Form Details:\n"
+            "  - date_of_birth: 1985-03-14\n"
+            "  - vnpf_number: 123456\n"
+            "  - bank_account_number: 0123 456 789\n"
+            "  - employee_id: E-2231\n"
+            "  - passport_number: VU123456\n"
+            "  - home_address: Freswota 5, Port Vila\n"
+            "  - phone_number: 5551234\n"
+            "  - position_title: Director of Public Health\n"
+        )
+        m = privacy.Masker(enabled=True)
+        out = m.mask(text)
+        for secret in ("1985-03-14", "123456", "0123 456 789", "E-2231", "VU123456", "Freswota", "5551234"):
+            self.assertNotIn(secret, out)
+        self.assertIn("position_title: Director of Public Health", out)
+        self.assertEqual(m.unmask(out), text)
+
+    def test_person_form_answers_are_masked_before_the_name_list_refreshes(self):
+        privacy._names_regex()  # name list cached before the new answer exists
+        text = "  - officer_name: Kalo Bebe\n  - acting_officer: Rosalie Tabi\n  - department_name: Corporate Services Unit\n"
+        m = privacy.Masker(enabled=True)
+        out = m.mask(text)
+        self.assertNotIn("Bebe", out)
+        self.assertNotIn("Rosalie", out)
+        self.assertIn("department_name: Corporate Services Unit", out)
+        self.assertEqual(m.leftovers(out), [])
+        self.assertEqual(m.unmask(out), text)

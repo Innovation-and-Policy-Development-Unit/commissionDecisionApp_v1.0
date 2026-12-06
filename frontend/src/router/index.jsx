@@ -39,6 +39,7 @@ const AdminPanel = lazy(() => import('../pages/admin/AdminPanel'))
 const MinistriesDepartments = lazy(() => import('../pages/admin/MinistriesDepartments'))
 const AdminApiKeysPage = lazy(() => import('../pages/admin/AdminApiKeysPage'))
 const AdminSystemConfigPage = lazy(() => import('../pages/admin/AdminSystemConfigPage'))
+const AdminAIOutboundPage = lazy(() => import('../pages/admin/AdminAIOutboundPage'))
 const DailyBriefAdmin = lazy(() => import('../pages/admin/DailyBriefAdmin'))
 const AdminEmailTemplatesPage = lazy(() => import('../pages/admin/AdminEmailTemplatesPage'))
 const AdminLetterTemplatesPage = lazy(() => import('../pages/admin/AdminLetterTemplatesPage'))
@@ -144,6 +145,7 @@ export default function AppRouter() {
           <Route path="/admin/ministries-departments" element={<S><MinistriesDepartments /></S>} />
           <Route path="/admin/api-keys" element={<S><AdminApiKeysPage /></S>} />
           <Route path="/admin/system-config" element={<S><AdminSystemConfigPage /></S>} />
+          <Route path="/admin/ai-outbound" element={<S><AdminAIOutboundPage /></S>} />
           <Route path="/admin/email-templates" element={<S><AdminEmailTemplatesPage /></S>} />
           <Route path="/admin/letter-templates" element={<S><AdminLetterTemplatesPage /></S>} />
           <Route path="/admin/daily-brief" element={<S><DailyBriefAdmin /></S>} />
