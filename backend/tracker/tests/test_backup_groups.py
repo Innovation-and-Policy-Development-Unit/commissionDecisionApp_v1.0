@@ -221,13 +221,3 @@ class BackupApiTests(TestCase):
         self.assertEqual(User.objects.count(), user_count)       # other groups untouched
 
 
-class CloudNamingTests(TestCase):
-    def test_mega_prunes_and_deletes_partial_backups_too(self):
-        from tracker import mega_backup
-
-        for name in ("scdms_backup_20261125_120000.zip",
-                     "scdms_backup_partial_20261125_120000.zip",
-                     "scdms_backup_partial_20261125_120000.zip.enc"):
-            self.assertTrue(mega_backup._TS_RE.match(name), name)
-        self.assertFalse(mega_backup._TS_RE.match("scdms_backup_partial_x.zip"))
-        self.assertFalse(mega_backup._TS_RE.match("other_20261125_120000.zip"))

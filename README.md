@@ -56,7 +56,7 @@ It also runs the Commission's agenda and minutes process end to end (including f
 | Report/notebook generation | pandas, Jupyter/nbclient, Quarto, python-pptx |
 | OCR / PDF processing | PyMuPDF, pypdf, pytesseract |
 | Transactional email | Plain SMTP via `DynamicEmailBackend`: **Brevo** relay in production, Mailpit catcher in development |
-| Cloud backups | Google Drive and MEGA, encrypted on the server before upload (`cryptography` / Fernet) |
+| Cloud backups | Microsoft 365 OneDrive and Google Drive, encrypted on the server before upload (`cryptography` / Fernet) |
 | Web push | pywebpush |
 | API schema | drf-spectacular (OpenAPI 3) |
 | Health checks | django-health-check (`/health/` for containers, `/api/health/` public probe) |
@@ -97,7 +97,7 @@ It also runs the Commission's agenda and minutes process end to end (including f
                                │  backups, security scans    │
                                └─────────────┬──────────────┘
                                              │ outbound only
-                       Gemini · Whisper · Brevo SMTP · Google Drive · MEGA
+                       Gemini · Whisper · Brevo SMTP · Google Drive · Microsoft 365 OneDrive
 ```
 
 **Network segmentation** (`docker-compose.yml`): two isolated bridge networks. `internal` carries `db` and `redis` and is marked `internal: true` — no outbound internet access, even if a container on it were compromised. `app` carries `web` ↔ `backend` and gives `celery_worker` its outbound path (AI providers, SMTP relay, cloud backup). Only `web` is published to the host.
@@ -142,7 +142,7 @@ backend/
 │   ├── chat_views.py / chat_consumers.py / submission_presence*.py / ws_auth.py  # Real-time features
 │   ├── appearance_views.py  # Per-user and organisation appearance settings
 │   ├── ai/                  # All AI features, the Gemini client and the privacy layer (see below)
-│   ├── backup_restore.py / backup_groups.py / backup_crypto.py / google_drive_backup.py / mega_backup.py
+│   ├── backup_restore.py / backup_groups.py / backup_crypto.py / google_drive_backup.py / onedrive_backup.py
 │   ├── audit.py / audit_integrity.py  # Hash-chained audit log
 │   ├── security_scan.py / file_validation.py / media_access.py / throttles.py / middleware.py
 │   ├── email_backend.py / email_dispatch.py / email_notify.py / email_templates.py / email_scheduler.py
@@ -519,10 +519,10 @@ Full setup and cutover steps: **[docs/email-brevo.md](docs/email-brevo.md)**.
 ## Backups
 
 - Manual and scheduled (`BACKUP_SCHEDULE`, Celery Beat) backups as zip + media. Admins choose what a manual backup contains.
-- **Cloud copies to Google Drive and/or MEGA**. Each one is **encrypted on the server first** (`BACKUP_ENCRYPTION_KEY`, Fernet, `*.zip.enc`), and nothing is uploaded if the key is missing. Drive-side retention applies, upload status shows in the admin UI, failed uploads are retried, and deleting a backup also deletes its cloud copy.
+- **Cloud copies to Microsoft 365 OneDrive and/or Google Drive**. Each one is **encrypted on the server first** (`BACKUP_ENCRYPTION_KEY`, Fernet, `*.zip.enc`), and nothing is uploaded if the key is missing. Drive-side retention applies, upload status shows in the admin UI, failed uploads are retried, and deleting a backup also deletes its cloud copy.
 - Restore accepts uploaded backups (including rows without a `pk`). Decrypt a cloud copy with `python manage.py decrypt_backup <file>.zip.enc restored.zip --key-file key.txt`.
 
-See `docs/deployment-backup-encryption.md`, `docs/deployment-google-drive-backup.md` and `docs/deployment-mega-backup.md`.
+See `docs/deployment-backup-encryption.md`, `docs/deployment-onedrive-backup.md` and `docs/deployment-google-drive-backup.md`.
 
 ---
 
@@ -722,7 +722,7 @@ SENTRY_ENVIRONMENT=production
 WEB_PORT=443
 ```
 
-Many runtime switches live in `SystemSetting` and are edited in the admin UI instead of `.env`. Examples: SMTP settings, `AI_*` privacy switches, `DG_EMAIL_APPROVAL_ENABLED`, minutes review days, `BACKUP_SCHEDULE`, and the Google Drive/MEGA connections. Render.com variables are documented in `.env.example` and `docs/deployment-render.md`.
+Many runtime switches live in `SystemSetting` and are edited in the admin UI instead of `.env`. Examples: SMTP settings, `AI_*` privacy switches, `DG_EMAIL_APPROVAL_ENABLED`, minutes review days, `BACKUP_SCHEDULE`, and the OneDrive/Google Drive connections. Render.com variables are documented in `.env.example` and `docs/deployment-render.md`.
 
 ---
 
@@ -912,7 +912,7 @@ All routes except the public group require an authenticated session (`RequireAut
 - `docs/email-brevo.md` — Brevo SMTP setup and cutover
 - `docs/ai-claude.md`, `backend/tracker/ai/AI_STANDARDS.md` — AI features and standards
 - `docs/deployment-tls.md`, `docs/deployment-render.md` — deployment
-- `docs/deployment-backup-encryption.md`, `docs/deployment-google-drive-backup.md`, `docs/deployment-mega-backup.md` — backups
+- `docs/deployment-backup-encryption.md`, `docs/deployment-onedrive-backup.md`, `docs/deployment-google-drive-backup.md` — backups
 - `docs/SCDMS_API_DOCUMENTATION.md` — API documentation
 - `docs/user-guide*.qmd`, `docs/training/`, `docs/exercises/` — user guides and training material
 - `docs/audit/` — enterprise readiness audit and findings register

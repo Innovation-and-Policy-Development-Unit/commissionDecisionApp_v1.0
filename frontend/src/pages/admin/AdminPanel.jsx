@@ -2478,9 +2478,7 @@ export function BackupTab() {
   const [connecting, setConnecting] = useState(false)
   const [disconnecting, setDisconnecting] = useState(false)
   const [pushingFile, setPushingFile] = useState(null)
-  const [megaEmail, setMegaEmail] = useState('')
-  const [megaPassword, setMegaPassword] = useState('')
-  const [megaBusy, setMegaBusy] = useState(false)
+  const [onedriveBusy, setOnedriveBusy] = useState(false)
   const [loading, setLoading] = useState(false)
   const [backingUp, setBackingUp] = useState(false)
   const [scheduleLoading, setScheduleLoading] = useState(false)
@@ -2568,6 +2566,22 @@ export function BackupTab() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams])
 
+  // Same for the Microsoft sign-in redirect (BackupViewSet.onedrive_callback).
+  useEffect(() => {
+    const result = searchParams.get('onedrive')
+    if (!result) return
+    if (result === 'connected') {
+      toast.success('Connected to Microsoft 365 OneDrive.')
+      fetchAll()
+    } else {
+      toast.error('Could not connect to OneDrive — please try again.')
+    }
+    const next = new URLSearchParams(searchParams)
+    next.delete('onedrive')
+    setSearchParams(next, { replace: true })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams])
+
   const connectGoogleDrive = async () => {
     setConnecting(true)
     try {
@@ -2599,44 +2613,40 @@ export function BackupTab() {
     }
   }
 
-  const mega = cloudStatus.mega ?? { connected: false }
+  const onedrive = cloudStatus.onedrive ?? { connected: false }
   const cloudTargets = [
+    onedrive.connected && onedrive.status === 'connected' ? 'OneDrive' : null,
     cloudStatus.connected && cloudStatus.status === 'connected' ? 'Google Drive' : null,
-    mega.connected && mega.status === 'connected' ? 'MEGA' : null,
   ].filter(Boolean)
 
-  const connectMega = async e => {
-    e.preventDefault()
-    setMegaBusy(true)
+  const connectOnedrive = async () => {
+    setOnedriveBusy(true)
     try {
-      await api.post('/backup/cloud/mega/connect/', { email: megaEmail, password: megaPassword })
-      toast.success('Connected to MEGA.')
-      setMegaPassword('')
-      await fetchAll()
+      const { data } = await api.get('/backup/cloud/onedrive/connect/')
+      window.location.href = data.auth_url
     } catch (err) {
-      toast.error(err.response?.data?.detail ?? 'Could not connect to MEGA.')
-    } finally {
-      setMegaBusy(false)
+      toast.error(err.response?.data?.detail ?? 'Could not start the OneDrive connection.')
+      setOnedriveBusy(false)
     }
   }
 
-  const disconnectMega = async () => {
+  const disconnectOnedrive = async () => {
     const ok = await confirm({
-      title: 'Disconnect MEGA?',
-      message: `Backups will stop pushing to "${mega.connected_email}". The files already in MEGA stay there.`,
+      title: 'Disconnect OneDrive?',
+      message: `Backups will stop pushing to "${onedrive.connected_email}". The files already in OneDrive stay there.`,
       confirmLabel: 'Disconnect',
       variant: 'danger',
     })
     if (!ok) return
-    setMegaBusy(true)
+    setOnedriveBusy(true)
     try {
-      await api.post('/backup/cloud/mega/disconnect/')
-      toast.success('Disconnected from MEGA.')
+      await api.post('/backup/cloud/onedrive/disconnect/')
+      toast.success('Disconnected from OneDrive.')
       await fetchAll()
     } catch (err) {
       toast.error(err.response?.data?.detail ?? 'Disconnect failed.')
     } finally {
-      setMegaBusy(false)
+      setOnedriveBusy(false)
     }
   }
 
@@ -2887,51 +2897,50 @@ export function BackupTab() {
         </div>
       </div>
 
-      {/* ── Cloud backup destination (MEGA) ── */}
+      {/* ── Cloud backup destination (Microsoft 365 OneDrive) ── */}
       <div className="card p-5 space-y-3">
         <div className="flex items-center gap-2 mb-1">
-          <Cloud size={18} className="text-red-500" />
-          <h3 className="font-semibold text-slate-800 dark:text-slate-200">Cloud Backup — MEGA</h3>
+          <Cloud size={18} className="text-blue-600" />
+          <h3 className="font-semibold text-slate-800 dark:text-slate-200">Cloud Backup — Microsoft 365 OneDrive</h3>
         </div>
-        {!mega.connected ? (
-          <form onSubmit={connectMega} className="space-y-3">
+        {!onedrive.connected ? (
+          <>
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              Every backup, manual or scheduled, is copied to a &quot;SCDMS Backups&quot; folder in a MEGA account,
-              end-to-end encrypted by MEGA. Use a dedicated account for backups with two-factor authentication
-              turned off. The password is stored encrypted and is never shown again.
+              Every backup, manual or scheduled, is encrypted on this server and copied to a &quot;SCDMS Backups&quot;
+              folder in a government Microsoft 365 account&apos;s OneDrive. Sign in with the dedicated backup account,
+              not your own.
             </p>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <input
-                type="email" required autoComplete="off" value={megaEmail}
-                onChange={e => setMegaEmail(e.target.value)}
-                placeholder="MEGA account email" className="input text-sm"
-              />
-              <input
-                type="password" required autoComplete="new-password" value={megaPassword}
-                onChange={e => setMegaPassword(e.target.value)}
-                placeholder="MEGA account password" className="input text-sm"
-              />
-            </div>
-            <button type="submit" disabled={megaBusy} className="btn-gradient py-2 px-4 text-sm inline-flex items-center gap-2 disabled:opacity-60">
-              {megaBusy ? <RefreshCw size={14} className="animate-spin" /> : <UploadCloud size={14} />}
-              Connect MEGA
+            {cloudStatus.onedrive_configured === false && (
+              <p className="text-xs text-amber-700 dark:text-amber-300">
+                OneDrive is not set up on this server yet (the MS365_* settings are missing), so it cannot be connected.
+                See docs/deployment-onedrive-backup.md.
+              </p>
+            )}
+            <button
+              type="button"
+              onClick={connectOnedrive}
+              disabled={onedriveBusy || cloudStatus.onedrive_configured === false}
+              className="btn-gradient py-2 px-4 text-sm inline-flex items-center gap-2 disabled:opacity-60"
+            >
+              {onedriveBusy ? <RefreshCw size={14} className="animate-spin" /> : <UploadCloud size={14} />}
+              Connect OneDrive
             </button>
-          </form>
+          </>
         ) : (
           <>
-            {mega.status === 'needs_reconnect' && (
+            {onedrive.status === 'needs_reconnect' && (
               <div className="flex items-start gap-2 rounded border border-amber-200 bg-amber-50 px-3 py-2.5 dark:border-amber-700/40 dark:bg-amber-900/10">
                 <AlertTriangle size={15} className="text-amber-600 dark:text-amber-400 mt-0.5 flex-shrink-0" />
                 <p className="text-xs text-amber-700 dark:text-amber-300">
-                  MEGA rejected the saved login — {mega.last_push_error || 'the last push failed to authenticate.'} Disconnect and connect again with the current password.
+                  The connection to OneDrive needs to be redone — {onedrive.last_push_error || 'the last push failed to authenticate.'} Disconnect and connect again.
                 </p>
               </div>
             )}
-            {mega.status === 'connected' && mega.last_push_error && (
+            {onedrive.status === 'connected' && onedrive.last_push_error && (
               <div className="flex items-start gap-2 rounded border border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-slate-700/40 dark:bg-slate-800/40">
                 <AlertTriangle size={15} className="text-slate-400 dark:text-slate-500 mt-0.5 flex-shrink-0" />
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Most recent push attempt failed — {mega.last_push_error} It will retry automatically
+                  Most recent push attempt failed — {onedrive.last_push_error} It will retry automatically
                   (a scheduled catch-up runs daily at noon for anything still unsynced).
                 </p>
               </div>
@@ -2939,14 +2948,14 @@ export function BackupTab() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-sm text-slate-700 dark:text-slate-300">
-                  Connected as <span className="font-medium">{mega.connected_email}</span>
+                  Connected as <span className="font-medium">{onedrive.connected_email}</span>
                 </p>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  {mega.last_pushed_at ? `Last pushed ${new Date(mega.last_pushed_at).toLocaleString()}` : 'No backup pushed yet.'}
+                  {onedrive.last_pushed_at ? `Last pushed ${new Date(onedrive.last_pushed_at).toLocaleString()}` : 'No backup pushed yet.'}
                 </p>
               </div>
-              <button type="button" onClick={disconnectMega} disabled={megaBusy} className="btn-outline py-1.5 px-4 text-xs disabled:opacity-60 flex-shrink-0">
-                {megaBusy ? 'Working…' : 'Disconnect'}
+              <button type="button" onClick={disconnectOnedrive} disabled={onedriveBusy} className="btn-outline py-1.5 px-4 text-xs disabled:opacity-60 flex-shrink-0">
+                {onedriveBusy ? 'Working…' : 'Disconnect'}
               </button>
             </div>
           </>
@@ -2957,7 +2966,7 @@ export function BackupTab() {
       <div className="card p-5 space-y-3">
         <div className="flex items-center gap-2 mb-1">
           <Cloud size={18} className="text-sky-500" />
-          <h3 className="font-semibold text-slate-800 dark:text-slate-200">Cloud Backup</h3>
+          <h3 className="font-semibold text-slate-800 dark:text-slate-200">Cloud Backup — Google Drive</h3>
         </div>
         {!cloudStatus.connected ? (
           <>
@@ -2968,7 +2977,7 @@ export function BackupTab() {
             </p>
             {cloudStatus.google_configured === false && (
               <p className="text-xs text-amber-700 dark:text-amber-300">
-                Google Drive is not set up on this server (no Google client ID is configured), so it cannot be connected. Use MEGA above.
+                Google Drive is not set up on this server (no Google client ID is configured), so it cannot be connected. Use OneDrive above.
               </p>
             )}
             <button

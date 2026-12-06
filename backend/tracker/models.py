@@ -1513,21 +1513,17 @@ class CloudBackupConnection(models.Model):
     account from the UI with no code change, rather than this being a
     shared service-account credential.
 
-    provider is a choice field (not hardcoded to one) so another provider
-    can be added later without a schema change — only Google Drive is
-    actually wired up today.
+    provider is a choice field so each destination has its own row:
+    Google Drive and Microsoft 365 OneDrive, both OAuth.
 
     access_token/refresh_token are encrypted at rest (crypto_utils.py) —
-    these are standing credentials to the connected admin's real Google
-    account, not a static API key.
+    these are standing credentials to the connected account, not a static
+    API key.
     """
 
     class Provider(models.TextChoices):
         GOOGLE_DRIVE = "google_drive", "Google Drive"
-        # Email + password (MEGA has no OAuth for third-party apps). The
-        # password is stored encrypted in refresh_token_encrypted;
-        # access_token_encrypted is unused for this provider.
-        MEGA = "mega", "MEGA"
+        ONEDRIVE = "onedrive", "Microsoft 365 OneDrive"
 
     class Status(models.TextChoices):
         CONNECTED = "connected", "Connected"
@@ -1543,7 +1539,7 @@ class CloudBackupConnection(models.Model):
         max_length=20, choices=Status.choices, default=Status.CONNECTED,
     )
     connected_email = models.EmailField(
-        help_text="The Google account's email, shown in the admin UI so "
+        help_text="The connected account's email, shown in the admin UI so "
                    "it's obvious whose account backups are currently pushed to.",
     )
     access_token_encrypted = models.TextField(blank=True)

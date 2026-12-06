@@ -11934,8 +11934,8 @@ class BackupViewSet(viewsets.ViewSet):
         try:
             from .models import CloudBackupConnection
             from .tasks import queue_delete_backup_from_cloud
-            # Any connected destination (Google Drive or MEGA): this used to check
-            # Google Drive only, so a delete here left the MEGA copy behind.
+            # Any connected destination (Google Drive or OneDrive): checking only
+            # one provider would leave the other copy behind.
             if CloudBackupConnection.objects.filter(
                 status=CloudBackupConnection.Status.CONNECTED,
             ).exists():
@@ -12192,12 +12192,15 @@ class BackupViewSet(viewsets.ViewSet):
         google = CloudBackupConnection.objects.filter(
             provider=CloudBackupConnection.Provider.GOOGLE_DRIVE
         ).first()
-        mega = CloudBackupConnection.objects.filter(
-            provider=CloudBackupConnection.Provider.MEGA
+        onedrive = CloudBackupConnection.objects.filter(
+            provider=CloudBackupConnection.Provider.ONEDRIVE
         ).first()
-        # Top level stays the Google Drive state (existing UI); MEGA rides alongside.
-        return Response({**_state(google), "mega": _state(mega),
-                         "google_configured": bool(_os.getenv("GOOGLE_CLIENT_ID"))})
+        from . import onedrive_backup
+
+        # Top level stays the Google Drive state (existing UI); OneDrive rides alongside.
+        return Response({**_state(google), "onedrive": _state(onedrive),
+                         "google_configured": bool(_os.getenv("GOOGLE_CLIENT_ID")),
+                         "onedrive_configured": onedrive_backup.is_configured()})
 
     @action(detail=False, methods=["get"], url_path="cloud/connect")
     def cloud_connect(self, request):
@@ -12322,70 +12325,82 @@ class BackupViewSet(viewsets.ViewSet):
         names = " and ".join(c.get_provider_display() for c in conns)
         return Response({"detail": f"Push to {names} queued."})
 
-    @action(detail=False, methods=["post"], url_path="cloud/mega/connect")
-    def mega_connect(self, request):
-        """POST /backup/cloud/mega/connect/  body: {email, password} — verify the
-        MEGA login, then store the account with the password encrypted at rest.
-        Replaces any previous MEGA connection. Two-factor MEGA accounts are not
-        supported by megatools: use a dedicated account for backups."""
-        from django.core.exceptions import ImproperlyConfigured, ValidationError
-        from django.core.validators import validate_email
+    @action(detail=False, methods=["get"], url_path="cloud/onedrive/connect")
+    def onedrive_connect(self, request):
+        """GET /backup/cloud/onedrive/connect/ — returns the Microsoft 365
+        sign-in URL for the frontend to navigate to (same flow as Google)."""
+        import secrets as _secrets
 
-        from . import mega_backup
+        from . import onedrive_backup
+
+        try:
+            state = _secrets.token_urlsafe(32)
+            request.session["onedrive_oauth_state"] = state
+            request.session["onedrive_oauth_user_id"] = request.user.id
+            return Response({"auth_url": onedrive_backup.build_auth_url(state)})
+        except onedrive_backup.OneDriveConfigError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
+    @action(detail=False, methods=["get"], url_path="cloud/onedrive/callback",
+            permission_classes=[permissions.AllowAny], authentication_classes=[])
+    def onedrive_callback(self, request):
+        """GET /backup/cloud/onedrive/callback/ — Microsoft redirects the
+        admin's browser here after sign-in. Not JWT-gated (a browser redirect
+        can't carry one); security comes from `state`, matched against the one
+        stored in this browser's session by onedrive_connect."""
+        from django.shortcuts import redirect
+
+        from . import onedrive_backup
         from .audit import log_action as _log
         from .crypto_utils import encrypt
         from .models import AuditLog as _AL, CloudBackupConnection
 
-        email = (request.data.get("email") or "").strip().lower()
-        password = request.data.get("password") or ""
-        try:
-            validate_email(email)
-        except ValidationError:
-            return Response({"detail": "Enter the MEGA account's email address."}, status=status.HTTP_400_BAD_REQUEST)
-        if not password:
-            return Response({"detail": "Enter the MEGA account's password."}, status=status.HTTP_400_BAD_REQUEST)
+        frontend_url = "/admin/backup-restore"
+        expected_state = request.session.pop("onedrive_oauth_state", None)
+        user_id = request.session.pop("onedrive_oauth_user_id", None)
+        state = request.GET.get("state")
+        code = request.GET.get("code")
+
+        if not code or not expected_state or state != expected_state or not user_id:
+            return redirect(f"{frontend_url}?onedrive=error")
 
         try:
-            mega_backup.verify_login(email, password)
-            secret = encrypt(password)
-        except ImproperlyConfigured as exc:
-            return Response({"detail": str(exc)}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
-        except mega_backup.MegaAuthError:
-            return Response(
-                {"detail": "MEGA rejected that email or password. If the account has two-factor "
-                           "authentication on, turn it off or use a dedicated backup account."},
-                status=status.HTTP_400_BAD_REQUEST)
-        except mega_backup.MegaNetworkError:
-            return Response({"detail": "Could not reach MEGA from the server. Try again shortly."},
-                            status=status.HTTP_502_BAD_GATEWAY)
-        except mega_backup.MegaError as exc:
-            return Response({"detail": f"MEGA check failed: {exc}"}, status=status.HTTP_502_BAD_GATEWAY)
+            tokens = onedrive_backup.exchange_code_for_tokens(code)
+        except (onedrive_backup.OneDriveAuthError, onedrive_backup.OneDriveConfigError):
+            return redirect(f"{frontend_url}?onedrive=error")
+        except Exception:
+            _security_log.exception("BACKUP_CLOUD_CONNECT_FAILED | provider=onedrive")
+            return redirect(f"{frontend_url}?onedrive=error")
 
         conn, _created = CloudBackupConnection.objects.update_or_create(
-            provider=CloudBackupConnection.Provider.MEGA,
+            provider=CloudBackupConnection.Provider.ONEDRIVE,
             defaults={
                 "status": CloudBackupConnection.Status.CONNECTED,
-                "connected_email": email,
-                "access_token_encrypted": "",
-                "refresh_token_encrypted": secret,
-                "token_expires_at": None,
-                "connected_by": request.user,
+                "connected_email": tokens["email"],
+                "access_token_encrypted": encrypt(tokens["access_token"]),
+                "refresh_token_encrypted": encrypt(tokens["refresh_token"]),
+                "token_expires_at": timezone.now() + timezone.timedelta(seconds=tokens["expires_in"]),
+                "connected_by_id": user_id,
                 "last_push_error": "",
             },
         )
-        _security_log.info("BACKUP_CLOUD_CONNECTED | provider=mega | account=%s | user=%s",
-                           email, request.user.username)
-        _log(request, _AL.Action.SETTINGS, resource_type="CloudBackupConnection", resource_label=email,
-             description=f"Connected cloud backup destination: MEGA ({email})")
-        return Response({"detail": "Connected.", "connected_email": email})
+        _security_log.info(
+            "BACKUP_CLOUD_CONNECTED | provider=onedrive | account=%s | user_id=%s",
+            conn.connected_email, user_id,
+        )
+        _log(request, _AL.Action.SETTINGS, resource_type="CloudBackupConnection",
+             resource_label=conn.connected_email,
+             description=f"Connected cloud backup destination: Microsoft 365 OneDrive ({conn.connected_email})")
+        return redirect(f"{frontend_url}?onedrive=connected")
 
-    @action(detail=False, methods=["post"], url_path="cloud/mega/disconnect")
-    def mega_disconnect(self, request):
-        """POST /backup/cloud/mega/disconnect/ — forget the stored MEGA login."""
+    @action(detail=False, methods=["post"], url_path="cloud/onedrive/disconnect")
+    def onedrive_disconnect(self, request):
+        """POST /backup/cloud/onedrive/disconnect/ — forget the stored tokens.
+        Files already in OneDrive stay there."""
         from .audit import log_action as _log
         from .models import AuditLog as _AL, CloudBackupConnection
 
-        conn = CloudBackupConnection.objects.filter(provider=CloudBackupConnection.Provider.MEGA).first()
+        conn = CloudBackupConnection.objects.filter(provider=CloudBackupConnection.Provider.ONEDRIVE).first()
         if not conn or conn.status == CloudBackupConnection.Status.DISCONNECTED:
             return Response({"detail": "Nothing connected."}, status=status.HTTP_400_BAD_REQUEST)
         email = conn.connected_email
@@ -12393,10 +12408,10 @@ class BackupViewSet(viewsets.ViewSet):
         conn.access_token_encrypted = ""
         conn.refresh_token_encrypted = ""
         conn.save(update_fields=["status", "access_token_encrypted", "refresh_token_encrypted"])
-        _security_log.info("BACKUP_CLOUD_DISCONNECTED | provider=mega | account=%s | user=%s",
+        _security_log.info("BACKUP_CLOUD_DISCONNECTED | provider=onedrive | account=%s | user=%s",
                            email, request.user.username)
         _log(request, _AL.Action.SETTINGS, resource_type="CloudBackupConnection", resource_label=email,
-             description=f"Disconnected cloud backup destination: MEGA ({email})")
+             description=f"Disconnected cloud backup destination: Microsoft 365 OneDrive ({email})")
         return Response({"detail": "Disconnected."})
 
 
