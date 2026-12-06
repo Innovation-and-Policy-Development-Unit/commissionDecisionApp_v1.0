@@ -47,6 +47,8 @@ KEY_BLOCK_SENSITIVE = "AI_BLOCK_SENSITIVE_CASES"
 KEY_DISABLED_FEATURES = "AI_DISABLED_FEATURES"
 KEY_EXTRA_NAMES = "AI_EXTRA_NAMES"          # admin list of names to mask
 KEY_BLOCK_UNMASKED = "AI_BLOCK_UNMASKED_NAMES"  # refuse calls with possible unmasked names
+KEY_DRY_RUN = "AI_DRY_RUN"                # build and record requests but never send them
+KEY_LOG_OUTBOUND = "AI_LOG_OUTBOUND"      # keep a record of what each request sent
 
 SENSITIVE_UNITS = ("compliance",)
 # Agenda sections whose papers never go to external AI: 3. Discipline /
@@ -113,6 +115,16 @@ def images_allowed() -> bool:
 
 def block_sensitive_enabled() -> bool:
     return _flag(KEY_BLOCK_SENSITIVE, True)
+
+
+def dry_run_enabled() -> bool:
+    """Dry run: AI features run and their requests are recorded, but nothing is
+    sent to the provider (no API key needed). For demonstrations and testing."""
+    return _flag(KEY_DRY_RUN, False)
+
+
+def log_outbound_enabled() -> bool:
+    return _flag(KEY_LOG_OUTBOUND, True)
 
 
 def disabled_features() -> set[str]:
@@ -637,3 +649,68 @@ class Masker:
     @property
     def masked_count(self) -> int:
         return len(self._by_token)
+
+    @property
+    def counts(self) -> dict[str, int]:
+        return dict(self._counts)
+
+
+# ── record of what leaves ───────────────────────────────────────────────────
+
+DRY_RUN_MESSAGE = (
+    "Dry run: nothing was sent to the AI service. An administrator can see exactly "
+    "what would have been sent under System configuration → AI outbound log."
+)
+
+
+def _caller_feature() -> str:
+    """The AI module that made the request (first frame outside the client)."""
+    import inspect
+
+    for frame in inspect.stack()[2:12]:
+        mod = frame.frame.f_globals.get("__name__", "")
+        if mod.startswith("tracker.") and mod not in (__name__, "tracker.ai.claude_client"):
+            return f"{mod.rsplit('.', 1)[-1]}.{frame.function}"[:96]
+    return ""
+
+
+def record_outbound(*, status: str, system: str = "", user: str = "", reason: str = "",
+                    model: str = "", masker: "Masker | None" = None, reply: str = "",
+                    images: int = 0) -> None:
+    """Keep a record of one request. Never raises: recording must not break AI."""
+    if not log_outbound_enabled():
+        return
+    try:
+        from ..models import AIOutboundRecord
+
+        AIOutboundRecord.objects.create(
+            feature=_caller_feature(), model_id=model or "", status=status, reason=reason or "",
+            system_text=system or "", user_text=user or "", reply_text=reply or "",
+            images_count=images, masked_counts=masker.counts if masker else {},
+        )
+    except Exception:
+        logger.exception("AI_PRIVACY | could not record an outbound request")
+
+
+def preview(text: str) -> dict:
+    """What would leave SCDMS for this text: the masked version, what each token
+    stands for, any possible names left, and whether the request would be refused."""
+    masker = Masker(enabled=True)
+    masked = masker.mask(text or "")
+    left = possible_names(masked)
+    sensitive = None
+    try:
+        check_egress([text or ""])
+    except EgressBlocked as exc:
+        sensitive = str(exc)
+    blocked = bool(sensitive) or (bool(left) and block_unmasked_enabled())
+    return {
+        "original": text or "",
+        "sent": "" if blocked else masked,
+        "masked": masked,
+        "tokens": [{"token": t, "original": o} for t, o in masker._by_token.items()],
+        "counts": masker.counts,
+        "possible_names": left,
+        "blocked": blocked,
+        "reason": sensitive or (UNMASKED_MESSAGE.format(examples=", ".join(left[:5])) if blocked else ""),
+    }

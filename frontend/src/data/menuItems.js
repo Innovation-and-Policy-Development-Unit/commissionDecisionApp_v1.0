@@ -3,7 +3,7 @@ import {
   Shield, ShieldAlert, Building2, Lock, Settings, HardDrive, MessageSquare, ClipboardList,
   Mail, BookOpen, Languages, Sparkles,
   TrendingUp, Users, History, CalendarCheck, AlertCircle, Tablet, Trash2,
-  ListChecks, Flag, SlidersHorizontal, Zap, Compass, BellRing, NotebookPen,
+  ListChecks, Flag, SlidersHorizontal, Zap, Compass, BellRing, NotebookPen, Eye,
 } from 'lucide-react'
 import {
   userCanAccessAdminPanel,
@@ -152,6 +152,7 @@ const menuItems = [
           { label: 'System Config',   labelKey: 'nav.system_config', icon: Settings,  path: '/admin/system-config', visibility: 'roles' },
           { label: 'Audit Trail',     labelKey: 'nav.audit_trail',   icon: History,   path: '/audit-trail',         visibility: 'audit' },
           { label: 'AI Reliability',  labelKey: 'nav.ai_reliability',icon: Zap,       path: '/ai-reliability',      visibility: 'roles' },
+          { label: 'AI Outbound Log', labelKey: 'nav.ai_outbound',   icon: Eye,       path: '/admin/ai-outbound',   visibility: 'roles' },
           { label: 'Backup & Restore',labelKey: 'nav.backup_restore',icon: HardDrive, path: '/admin/backup-restore',visibility: 'roles' },
           { label: 'Trash Bin',       labelKey: 'nav.trash_bin',     icon: Trash2,    path: '/admin/trash',         visibility: 'roles' },
         ],

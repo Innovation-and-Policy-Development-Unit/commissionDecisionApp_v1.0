@@ -1638,7 +1638,7 @@ export function SettingsTab({ settings, onRefresh }) {
   useEffect(() => {
     const s = {}
     settings.forEach(item => { s[item.key] = item.value })
-    const defaults = ['ENABLE_USER_FEEDBACK', 'INTAKE_RECEPTIONIST_ENABLED', 'INTAKE_HR_ENABLED', 'DG_EMAIL_APPROVAL_ENABLED', 'DG_EMAIL_APPROVAL_MINISTRIES', 'DG_APPROVAL_REQUIRE_PIN', 'AI_PACKAGE_VALIDATION_ENABLED', 'AI_CHECKLIST_AUTOFILL_ENABLED', 'AI_BLOCK_UNMASKED_NAMES', 'AI_EXTRA_NAMES', 'GEMINI_API_KEY', 'TWO_FACTOR_REQUIRED', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_TLS', 'SMTP_SSL', 'DEFAULT_FROM_EMAIL', 'AXES_FAILURE_LIMIT', 'AXES_COOLOFF_MINUTES', 'LOGIN_RATE_LIMIT', 'PASSWORD_MIN_LENGTH', 'PASSWORD_REQUIRE_UPPERCASE', 'PASSWORD_REQUIRE_LOWERCASE', 'PASSWORD_REQUIRE_DIGITS', 'PASSWORD_REQUIRE_SPECIAL', 'PASSWORD_HISTORY_COUNT', 'PASSWORD_MAX_AGE_DAYS']
+    const defaults = ['ENABLE_USER_FEEDBACK', 'INTAKE_RECEPTIONIST_ENABLED', 'INTAKE_HR_ENABLED', 'DG_EMAIL_APPROVAL_ENABLED', 'DG_EMAIL_APPROVAL_MINISTRIES', 'DG_APPROVAL_REQUIRE_PIN', 'AI_PACKAGE_VALIDATION_ENABLED', 'AI_CHECKLIST_AUTOFILL_ENABLED', 'AI_BLOCK_UNMASKED_NAMES', 'AI_EXTRA_NAMES', 'AI_DRY_RUN', 'GEMINI_API_KEY', 'TWO_FACTOR_REQUIRED', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_TLS', 'SMTP_SSL', 'DEFAULT_FROM_EMAIL', 'AXES_FAILURE_LIMIT', 'AXES_COOLOFF_MINUTES', 'LOGIN_RATE_LIMIT', 'PASSWORD_MIN_LENGTH', 'PASSWORD_REQUIRE_UPPERCASE', 'PASSWORD_REQUIRE_LOWERCASE', 'PASSWORD_REQUIRE_DIGITS', 'PASSWORD_REQUIRE_SPECIAL', 'PASSWORD_HISTORY_COUNT', 'PASSWORD_MAX_AGE_DAYS']
     defaults.forEach(k => { if (s[k] === undefined) s[k] = '' })
     if (s.ENABLE_USER_FEEDBACK === '') s.ENABLE_USER_FEEDBACK = 'true'
     if (s.INTAKE_RECEPTIONIST_ENABLED === '') s.INTAKE_RECEPTIONIST_ENABLED = 'true'
@@ -1649,6 +1649,7 @@ export function SettingsTab({ settings, onRefresh }) {
     if (s.AI_CHECKLIST_AUTOFILL_ENABLED === '') s.AI_CHECKLIST_AUTOFILL_ENABLED = 'true'
     // Mirrors tracker/ai/privacy.py: the leftover-name check is on unless switched off.
     if (s.AI_BLOCK_UNMASKED_NAMES === '') s.AI_BLOCK_UNMASKED_NAMES = 'true'
+    if (s.AI_DRY_RUN === '') s.AI_DRY_RUN = 'false'
     // Mirrors the backend's fallback (mfa_globally_enabled()) so the toggle reflects
     // real enforcement — not "off" — before a super admin has ever saved this setting.
     if (s.TWO_FACTOR_REQUIRED === '') s.TWO_FACTOR_REQUIRED = 'true'
@@ -2033,6 +2034,15 @@ export function SettingsTab({ settings, onRefresh }) {
             </div>
             <button type="button" onClick={() => toggle('AI_BLOCK_UNMASKED_NAMES')}>
               {form.AI_BLOCK_UNMASKED_NAMES === 'true' ? <ToggleRight size={32} className="text-primary-500" /> : <ToggleLeft size={32} className="text-slate-300" />}
+            </button>
+          </div>
+          <div className="flex items-center justify-between p-4 rounded-xl border bg-white dark:bg-slate-800/40">
+            <div>
+              <p className="text-sm font-medium">Dry run (send nothing)</p>
+              <p className="text-xs text-slate-500">AI features run as normal and each request is recorded, but nothing is sent to the AI service and no API key is needed. Use it to show or check exactly what would leave SCDMS. See the <a href="/admin/ai-outbound" className="text-primary-600 underline">AI outbound log</a>.</p>
+            </div>
+            <button type="button" onClick={() => toggle('AI_DRY_RUN')}>
+              {form.AI_DRY_RUN === 'true' ? <ToggleRight size={32} className="text-primary-500" /> : <ToggleLeft size={32} className="text-slate-300" />}
             </button>
           </div>
           <div className="space-y-1.5 p-4 rounded-xl border bg-white dark:bg-slate-800/40">

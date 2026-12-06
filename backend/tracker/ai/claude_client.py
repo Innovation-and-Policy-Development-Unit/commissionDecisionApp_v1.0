@@ -117,7 +117,8 @@ def ai_enabled() -> bool:
     # off without removing the key; callers already fall back when this is False.
     from . import privacy
 
-    return bool(resolve_gemini_api_key()) and privacy.ai_master_enabled()
+    # Dry run counts as enabled: features run and record their requests, nothing is sent.
+    return (bool(resolve_gemini_api_key()) or privacy.dry_run_enabled()) and privacy.ai_master_enabled()
 
 
 def get_model_id(tier: ModelTier = "haiku") -> str:
@@ -184,19 +185,20 @@ def complete_text_with_error(
 
     if not privacy.ai_master_enabled():
         return None, privacy.DISABLED_MESSAGE
-    try:
-        privacy.check_egress([system, user])
-    except privacy.EgressBlocked as exc:
-        return None, str(exc)
-    client = get_gemini_client()
-    if client is None:
-        return None, "GEMINI_API_KEY is not set"
     model = get_model_id(tier)
     masker = privacy.Masker()
     try:
+        privacy.check_egress([system, user])
         masked_system, masked_user = masker.mask_all(system, user)
     except privacy.EgressBlocked as exc:
+        privacy.record_outbound(status="blocked", reason=str(exc), model=model)
         return None, str(exc)
+    if privacy.dry_run_enabled():
+        privacy.record_outbound(status="dry_run", system=masked_system, user=masked_user, model=model, masker=masker)
+        return None, privacy.DRY_RUN_MESSAGE
+    client = get_gemini_client()
+    if client is None:
+        return None, "GEMINI_API_KEY is not set"
 
     try:
         from google.genai import types
@@ -210,11 +212,15 @@ def complete_text_with_error(
             ),
         )
         text = _extract_text(response)
+        privacy.record_outbound(status="sent", system=masked_system, user=masked_user, model=model,
+                                masker=masker, reply=text)
         if not text:
             return None, f"Gemini returned empty content (model={model})"
         return masker.unmask(text, json_safe=_json_output), None
     except Exception as exc:
         logger.exception("GEMINI_TEXT_FAIL | model=%s | %s", model, exc)
+        privacy.record_outbound(status="failed", system=masked_system, user=masked_user, model=model,
+                                masker=masker, reason=_api_error_message(exc))
         return None, _api_error_message(exc)
 
 
@@ -283,27 +289,31 @@ def complete_json_with_images(
 
     if not privacy.ai_master_enabled():
         return None, privacy.DISABLED_MESSAGE
+    model = get_model_id(tier)
     # Page images can't be masked, so they only go out if an admin allows it.
     if not privacy.images_allowed():
+        privacy.record_outbound(status="blocked", reason=privacy.IMAGES_MESSAGE, model=model, images=len(images or []))
         return None, privacy.IMAGES_MESSAGE
-    try:
-        privacy.check_egress([system, user_text])
-    except privacy.EgressBlocked as exc:
-        return None, str(exc)
-    client = get_gemini_client()
-    if client is None:
-        return None, "GEMINI_API_KEY is not set"
     if not images:
         return None, "No images provided for vision extraction"
     masker = privacy.Masker()
     try:
+        privacy.check_egress([system, user_text])
         sys, masked_user = masker.mask_all(
             f"{system.strip()}\n\n"
             "Respond with valid JSON only. No markdown code fences or commentary.",
             user_text,
         )
     except privacy.EgressBlocked as exc:
+        privacy.record_outbound(status="blocked", reason=str(exc), model=model, images=len(images))
         return None, str(exc)
+    if privacy.dry_run_enabled():
+        privacy.record_outbound(status="dry_run", system=sys, user=masked_user, model=model, masker=masker,
+                                images=len(images[:10]))
+        return None, privacy.DRY_RUN_MESSAGE
+    client = get_gemini_client()
+    if client is None:
+        return None, "GEMINI_API_KEY is not set"
 
     try:
         from google.genai import types
@@ -313,7 +323,6 @@ def complete_json_with_images(
             parts.append(types.Part.from_bytes(data=base64.b64decode(b64), mime_type=media_type))
         parts.append(types.Part.from_text(text=masked_user))
 
-        model = get_model_id(tier)
         response = client.models.generate_content(
             model=model,
             contents=parts,
@@ -323,11 +332,15 @@ def complete_json_with_images(
             ),
         )
         text = _extract_text(response)
+        privacy.record_outbound(status="sent", system=sys, user=masked_user, model=model, masker=masker,
+                                reply=text, images=len(images[:10]))
         if not text:
             return None, f"Gemini returned empty content (model={model})"
         return _parse_json_text(masker.unmask(text, json_safe=True)), None
     except Exception as exc:
         logger.exception("GEMINI_VISION_FAIL | %s", exc)
+        privacy.record_outbound(status="failed", system=sys, user=masked_user, model=model, masker=masker,
+                                reason=_api_error_message(exc), images=len(images[:10]))
         return None, _api_error_message(exc)
 
 
@@ -343,19 +356,23 @@ def complete_chat_with_error(
 
     if not privacy.ai_master_enabled():
         return None, privacy.DISABLED_MESSAGE
-    try:
-        privacy.check_egress([system, *[m.get("content", "") for m in messages]])
-    except privacy.EgressBlocked as exc:
-        return None, str(exc)
-    client = get_gemini_client()
-    if client is None:
-        return None, "GEMINI_API_KEY is not set"
     model = get_model_id(tier)
     masker = privacy.Masker()
     try:
+        privacy.check_egress([system, *[m.get("content", "") for m in messages]])
         masked_system, *masked_turns = masker.mask_all(system, *[m.get("content", "") for m in messages])
     except privacy.EgressBlocked as exc:
+        privacy.record_outbound(status="blocked", reason=str(exc), model=model)
         return None, str(exc)
+    transcript = "\n\n".join(
+        f"[{'user' if m.get('role') == 'user' else 'model'}] {masked}" for m, masked in zip(messages, masked_turns)
+    )
+    if privacy.dry_run_enabled():
+        privacy.record_outbound(status="dry_run", system=masked_system, user=transcript, model=model, masker=masker)
+        return None, privacy.DRY_RUN_MESSAGE
+    client = get_gemini_client()
+    if client is None:
+        return None, "GEMINI_API_KEY is not set"
 
     try:
         from google.genai import types
@@ -376,9 +393,13 @@ def complete_chat_with_error(
             ),
         )
         text = _extract_text(response)
+        privacy.record_outbound(status="sent", system=masked_system, user=transcript, model=model,
+                                masker=masker, reply=text)
         if not text:
             return None, f"Gemini returned empty content (model={model})"
         return masker.unmask(text), None
     except Exception as exc:
         logger.exception("GEMINI_CHAT_FAIL | model=%s | %s", model, exc)
+        privacy.record_outbound(status="failed", system=masked_system, user=transcript, model=model,
+                                masker=masker, reason=_api_error_message(exc))
         return None, _api_error_message(exc)

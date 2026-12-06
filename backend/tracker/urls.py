@@ -44,6 +44,7 @@ from .deadline_reminder_views import DeadlineReminderDraftViewSet
 from .ui_translation_views import UiTranslationViewSet
 from .daily_brief.views import DailyBriefViewSet
 from .public_tracking_views import track_submission_view
+from .ai_outbound_views import ai_outbound_detail, ai_outbound_list, ai_outbound_preview
 from .dg_approval_views import dg_approval_decide_view, dg_approval_document_view, dg_approval_summary_view
 from .views import (
     AgendaDeferralViewSet,
@@ -316,6 +317,9 @@ urlpatterns = [
     path("submissions/<int:pk>/ai-risk/",              get_ai_risk,            name="get-ai-risk"),
     path("submissions/<int:pk>/trigger-ai-outcome/",   trigger_ai_outcome,     name="trigger-ai-outcome"),
     path("submissions/<int:pk>/ai-outcome/",           get_ai_outcome,         name="get-ai-outcome"),
+    path("ai-outbound/",                               ai_outbound_list,       name="ai-outbound-list"),
+    path("ai-outbound/preview/",                       ai_outbound_preview,    name="ai-outbound-preview"),
+    path("ai-outbound/<int:pk>/",                      ai_outbound_detail,     name="ai-outbound-detail"),
     path("submissions/<int:pk>/case-chat/",            submission_case_chat,   name="submission-case-chat"),
     path("submissions/<int:pk>/case-chat/log/",        submission_case_chat_log, name="submission-case-chat-log"),
     path("submissions/<int:pk>/review-card/",          submission_review_card, name="submission-review-card"),

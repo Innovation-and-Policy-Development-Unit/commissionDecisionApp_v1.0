@@ -148,6 +148,7 @@ const BREADCRUMB_MAP = {
   '/admin/ministries-departments':  ['nav.group_admin',       'breadcrumb.ministries_departments'],
   '/admin/api-keys':                ['nav.group_admin',       'breadcrumb.api_keys'],
   '/admin/system-config':           ['nav.group_admin',       'breadcrumb.system_config'],
+  '/admin/ai-outbound':             ['nav.group_admin',       'breadcrumb.ai_outbound'],
   '/admin/email-templates':         ['nav.group_admin',       'breadcrumb.email_templates'],
   '/admin/letter-templates':        ['nav.group_admin',       'breadcrumb.letter_templates'],
   '/admin/daily-brief':             ['nav.group_admin',       'nav.daily_brief'],
