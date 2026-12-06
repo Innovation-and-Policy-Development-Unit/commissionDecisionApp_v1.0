@@ -346,6 +346,13 @@ def reset_email_template_to_default(slug: str) -> bool:
     return updated > 0
 
 
+CONFIDENTIAL_EMAIL_FIELDS = frozenset({
+    "submission_title", "item_title", "task_title", "parent_task_title",
+    "remarks", "submitted_by", "approval_name", "dg_name",
+    "manager_name", "assignee_name", "raised_by",
+})
+
+
 def send_templated_email(
     *,
     slug: str,
@@ -364,6 +371,12 @@ def send_templated_email(
     recipients = [e.strip() for e in to if e and e.strip()]
     if not recipients:
         return False
+
+    # Email leaves the government server through an external provider (Brevo),
+    # so titles, people's names and free-text comments are never put in one —
+    # even if an admin-edited template still references them. The email says
+    # what happened, with the reference and a link; the detail stays in SCDMS.
+    context = {**context, **{k: "" for k in CONFIDENTIAL_EMAIL_FIELDS if k in context}}
 
     try:
         subject, text_body, html_body = render_email_template(slug, context)

@@ -1,4 +1,9 @@
-"""Build HTML fragments for daily brief emails."""
+"""Build HTML fragments for daily brief emails.
+
+The email goes out through an external provider, so it lists reference
+numbers, stages and dates only — never titles or notification text, which
+can name people. Each line links to the full detail in SCDMS.
+"""
 
 from __future__ import annotations
 
@@ -60,7 +65,7 @@ def render_staff_sections_html(data: dict[str, Any]) -> str:
         rows = ""
         for t in data["overdue_tasks"]:
             ref = t.submission.reference_number if t.submission_id else (t.decision_number or "—")
-            label = _esc(f"{ref}: {t.title} (due {t.due_date})")
+            label = _esc(f"{ref} (due {t.due_date})")
             rows += _li(label, _task_link(t, base))
         parts.append(_section("Overdue commission tasks", rows))
 
@@ -68,21 +73,21 @@ def render_staff_sections_html(data: dict[str, Any]) -> str:
         rows = ""
         for t in data["due_today_tasks"]:
             ref = t.submission.reference_number if t.submission_id else (t.decision_number or "—")
-            label = _esc(f"{ref}: {t.title}")
+            label = _esc(ref)
             rows += _li(label, _task_link(t, base))
         parts.append(_section("Tasks due today", rows))
 
     if data.get("submissions_attention"):
         rows = ""
         for s in data["submissions_attention"]:
-            label = _esc(f"{s.reference_number}: {s.title} — {_stage_label(s.current_stage)}")
+            label = _esc(f"{s.reference_number} — {_stage_label(s.current_stage)}")
             rows += _li(label, _submission_link(s, base))
         parts.append(_section("Submissions needing attention", rows))
 
     if data.get("unread_notifications"):
         rows = ""
         for n in data["unread_notifications"]:
-            label = _esc(n.title)
+            label = _esc(n.submission.reference_number if n.submission_id else "Notification")
             url = _submission_link(n.submission, base) if n.submission_id else None
             rows += _li(label, url)
         parts.append(_section("Unread notifications", rows))
@@ -105,7 +110,7 @@ def render_manager_kpis_html(data: dict[str, Any]) -> str:
     rows = ""
     for t in data.get("overdue_top") or []:
         ref = t.submission.reference_number if t.submission_id else (t.decision_number or "—")
-        label = _esc(f"{ref}: {t.title} (due {t.due_date})")
+        label = _esc(f"{ref} (due {t.due_date})")
         rows += _li(label, _task_link(t, base))
     parts.append(
         f'<h3 style="margin:1.2em 0 0.4em;font-size:15px;color:#1e293b;">'
@@ -125,7 +130,7 @@ def render_manager_kpis_html(data: dict[str, Any]) -> str:
     new_count = data.get("new_count") or 0
     rows = ""
     for s in data.get("new_list") or []:
-        label = _esc(f"{s.reference_number}: {s.title}")
+        label = _esc(s.reference_number)
         rows += _li(label, _submission_link(s, base))
     parts.append(
         f'<h3 style="margin:1.2em 0 0.4em;font-size:15px;color:#1e293b;">'

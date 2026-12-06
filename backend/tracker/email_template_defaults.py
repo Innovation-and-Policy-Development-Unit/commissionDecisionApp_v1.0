@@ -283,20 +283,18 @@ DEFAULT_EMAIL_TEMPLATES = [
         "name": "Flying agenda item added for your unit",
         "category": "submission_workflow",
         "description": "Sent to the responsible unit's Manager when a matter raised at a sitting is added to their unit.",
-        "placeholders": _ph("item_title, meeting_label, agenda_label, raised_by, submission_url"),
-        "subject_template": "Flying agenda item for your unit — {{item_title}}",
+        "placeholders": _ph("meeting_label, agenda_label, submission_url"),
+        "subject_template": "Flying agenda item for your unit — {{agenda_label}}",
         "body_text_template": (
             "{{greeting}}\n\n"
-            "A matter{{raised_by}} was added to the endorsed agenda of {{meeting_label}} as {{agenda_label}}:\n"
-            "{{item_title}}\n\n"
+            "A matter for your unit was added to the endorsed agenda of {{meeting_label}} as {{agenda_label}}.\n\n"
             "File the brief (subject, background, recommendation) before the Commission works down the agenda to it:\n"
             "{{submission_url}}\n"
         ),
         "body_html_template": (
             "<p style=\"margin:0 0 12px 0;\">{{greeting}}</p>"
-            "<p style=\"margin:0 0 14px 0;\">A matter{{raised_by}} was added to the endorsed agenda of "
-            "<strong>{{meeting_label}}</strong> as {{agenda_label}}:</p>"
-            "<p style=\"margin:0 0 16px 0;font-weight:600;\">{{item_title}}</p>"
+            "<p style=\"margin:0 0 14px 0;\">A matter for your unit was added to the endorsed agenda of "
+            "<strong>{{meeting_label}}</strong> as {{agenda_label}}.</p>"
             "<p style=\"margin:0 0 16px 0;\">File the brief (subject, background, recommendation) before the Commission works down the agenda to it.</p>"
             "<p style=\"margin:0;\">"
             "<a href=\"{{submission_url}}\" style=\"display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;padding:10px 16px;border-radius:999px;font-weight:600;padding-left:22px;padding-right:22px;\">File the brief</a>"
@@ -386,18 +384,18 @@ DEFAULT_EMAIL_TEMPLATES = [
         "name": "Agenda amended after circulation",
         "category": "submission_workflow",
         "description": "Sent to Commission members + Chairperson when an Other Matters item is added after the agenda was already circulated.",
-        "placeholders": _ph("meeting_reference, meeting_date, item_title, agenda_url"),
+        "placeholders": _ph("meeting_reference, meeting_date, agenda_url"),
         "subject_template": "Agenda amended — {{meeting_reference}} ({{meeting_date}})",
         "body_text_template": (
             "{{greeting}}\n\n"
-            "A new item, \"{{item_title}}\", was added under Other Matters for the Commission sitting on "
+            "A new item was added under Other Matters for the Commission sitting on "
             "{{meeting_date}} ({{meeting_reference}}) — after the agenda was circulated to you.\n\n"
             "View the updated agenda:\n"
             "{{agenda_url}}\n"
         ),
         "body_html_template": (
             "<p style=\"margin:0 0 12px 0;\">{{greeting}}</p>"
-            "<p style=\"margin:0 0 14px 0;\">A new item, <strong>{{item_title}}</strong>, was added under Other Matters "
+            "<p style=\"margin:0 0 14px 0;\">A new item was added under Other Matters "
             "for the Commission sitting on <strong>{{meeting_date}}</strong> ({{meeting_reference}}) — after the "
             "agenda was circulated to you.</p>"
             "<p style=\"margin:0 0 16px 0;\">"
@@ -410,18 +408,18 @@ DEFAULT_EMAIL_TEMPLATES = [
         "name": "Ordre du jour modifié après diffusion (français)",
         "category": "submission_workflow",
         "description": "Version française de « Agenda amended after circulation ».",
-        "placeholders": _ph("meeting_reference, meeting_date, item_title, agenda_url"),
+        "placeholders": _ph("meeting_reference, meeting_date, agenda_url"),
         "subject_template": "Ordre du jour modifié — {{meeting_reference}} ({{meeting_date}})",
         "body_text_template": (
             "{{greeting}}\n\n"
-            "Un nouveau point, « {{item_title}} », a été ajouté sous Questions diverses pour la séance de la "
+            "Un nouveau point a été ajouté sous Questions diverses pour la séance de la "
             "Commission du {{meeting_date}} ({{meeting_reference}}) — après que l'ordre du jour vous a été diffusé.\n\n"
             "Consultez l'ordre du jour mis à jour :\n"
             "{{agenda_url}}\n"
         ),
         "body_html_template": (
             "<p style=\"margin:0 0 12px 0;\">{{greeting}}</p>"
-            "<p style=\"margin:0 0 14px 0;\">Un nouveau point, <strong>{{item_title}}</strong>, a été ajouté sous "
+            "<p style=\"margin:0 0 14px 0;\">Un nouveau point a été ajouté sous "
             "Questions diverses pour la séance de la Commission du <strong>{{meeting_date}}</strong> ({{meeting_reference}}) "
             "— après que l'ordre du jour vous a été diffusé.</p>"
             "<p style=\"margin:0 0 16px 0;\">"
@@ -434,18 +432,18 @@ DEFAULT_EMAIL_TEMPLATES = [
         "name": "Adjenda i jenis afta i sekulet (Bislama)",
         "category": "submission_workflow",
         "description": "Bislama version blong 'Agenda amended after circulation'.",
-        "placeholders": _ph("meeting_reference, meeting_date, item_title, agenda_url"),
+        "placeholders": _ph("meeting_reference, meeting_date, agenda_url"),
         "subject_template": "Adjenda i jenis — {{meeting_reference}} ({{meeting_date}})",
         "body_text_template": (
             "{{greeting}}\n\n"
-            "Wan niufala aitem, \"{{item_title}}\", oli ademsave i go long Adarfala Matas blong Komisin miting long "
+            "Wan niufala aitem oli ademsave i go long Adarfala Matas blong Komisin miting long "
             "{{meeting_date}} ({{meeting_reference}}) — afta we adjenda i sekulet finis i go long yu.\n\n"
             "Luk niu adjenda:\n"
             "{{agenda_url}}\n"
         ),
         "body_html_template": (
             "<p style=\"margin:0 0 12px 0;\">{{greeting}}</p>"
-            "<p style=\"margin:0 0 14px 0;\">Wan niufala aitem, <strong>{{item_title}}</strong>, oli ademsave i go long "
+            "<p style=\"margin:0 0 14px 0;\">Wan niufala aitem oli ademsave i go long "
             "Adarfala Matas blong Komisin miting long <strong>{{meeting_date}}</strong> ({{meeting_reference}}) — afta we "
             "adjenda i sekulet finis i go long yu.</p>"
             "<p style=\"margin:0 0 16px 0;\">"
@@ -637,11 +635,11 @@ DEFAULT_EMAIL_TEMPLATES = [
         "name": "Submission submitted to PSC",
         "category": "submission_workflow",
         "description": "Notifies the routed unit manager when a ministry submission is first submitted.",
-        "placeholders": _ph("submission_reference, submission_title, submission_url, new_stage"),
+        "placeholders": _ph("submission_reference, submission_url, new_stage"),
         "subject_template": "New submission: {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "{{submission_title}} ({{submission_reference}}) has been submitted to PSC.\n"
+            "A new submission ({{submission_reference}}) has been submitted to PSC.\n"
             "Current stage: {{new_stage}}.\n\n"
             "View submission: {{submission_url}}"
         ),
@@ -654,13 +652,13 @@ DEFAULT_EMAIL_TEMPLATES = [
         "description": "Sent to the ministry's Director-General when HR submits a paper to PSC. The DG "
                         "approves on paper, outside SCDMS, so this is a read-only heads-up that lets "
                         "the DG flag a paper they did not approve.",
-        "placeholders": _ph("submission_reference, submission_title, submission_url, submitted_by, approval_name, approval_date"),
+        "placeholders": _ph("submission_reference, submission_url, approval_date"),
         "subject_template": "Submitted to PSC with your approval: {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "{{submitted_by}} has submitted \"{{submission_title}}\" ({{submission_reference}}) "
-            "to the Public Service Commission. The submission states that the Director-General "
-            "({{approval_name}}) signed the paper on {{approval_date}}.\n\n"
+            "Your ministry's HR has submitted a paper ({{submission_reference}}) to the Public Service "
+            "Commission. The submission states that the Director-General signed the paper on "
+            "{{approval_date}}.\n\n"
             "No action is needed in SCDMS. If you did not approve this paper, please contact the "
             "PSC Secretariat straight away so it can be stopped.\n\n"
             "View submission: {{submission_url}}"
@@ -674,11 +672,11 @@ DEFAULT_EMAIL_TEMPLATES = [
         "description": "Sent to the ministry's Director-General when HR sends a paper for approval. The "
                         "link opens a page where the DG reviews the paper and approves it or returns it "
                         "to HR, confirming with their session PIN. No sign-in is needed.",
-        "placeholders": _ph("submission_reference, submission_title, submission_url, approval_url, expiry_days, reminder_note"),
+        "placeholders": _ph("submission_reference, submission_url, approval_url, expiry_days, reminder_note"),
         "subject_template": "Your approval is needed: {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "{{reminder_note}}\"{{submission_title}}\" ({{submission_reference}}) was prepared by your "
+            "{{reminder_note}}A paper ({{submission_reference}}) was prepared by your "
             "ministry's HR and needs your approval before it is sent to the Public Service Commission.\n\n"
             "Review and approve it here — you do not need to sign in:\n"
             "{{approval_url}}\n\n"
@@ -697,11 +695,11 @@ DEFAULT_EMAIL_TEMPLATES = [
         "description": "Sent to the HR officer who sent a paper to the Director-General when the DG's approval "
                         "link expired unused, or was cancelled after too many wrong PINs, so the paper is not "
                         "left waiting on a link that no longer works.",
-        "placeholders": _ph("submission_reference, submission_title, submission_url, dg_name, reason"),
+        "placeholders": _ph("submission_reference, submission_url, reason"),
         "subject_template": "Resend the Director-General's approval link: {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "The approval link sent to {{dg_name}} for \"{{submission_title}}\" ({{submission_reference}}) "
+            "The approval link sent to the Director-General for {{submission_reference}} "
             "{{reason}}, so the paper is still waiting for the Director-General.\n\n"
             "Open the submission and choose \"Resend link to DG\":\n{{submission_url}}\n\n"
             "The Director-General can also sign in to SCDMS and approve it there."
@@ -715,11 +713,11 @@ DEFAULT_EMAIL_TEMPLATES = [
         "description": "Confirms PSC receipt to the ministry DG/HR contacts and any additional "
                         "addresses HR added — includes the tracking code and public tracking "
                         "link, no login required.",
-        "placeholders": _ph("submission_reference, submission_title, tracking_code, tracking_url"),
+        "placeholders": _ph("submission_reference, tracking_code, tracking_url"),
         "subject_template": "Your submission {{submission_reference}} has been received by OPSC",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "{{submission_title}} (reference {{submission_reference}}) has been received by the "
+            "Your submission (reference {{submission_reference}}) has been received by the "
             "Office of the Public Service Commission and is now being processed.\n\n"
             "You can track its progress at any time, without needing to log in, using this "
             "tracking code:\n\n"
@@ -736,11 +734,11 @@ DEFAULT_EMAIL_TEMPLATES = [
         "description": "Sent to the employee/public servant a submission concerns (not the "
                         "ministry HR/DG who lodged it) with a private code that lets them check "
                         "status without an SCDMS account.",
-        "placeholders": _ph("submission_reference, submission_title, tracking_code, tracking_url"),
+        "placeholders": _ph("submission_reference, tracking_code, tracking_url"),
         "subject_template": "Your tracking code for submission {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "A submission concerning you — {{submission_title}} — has been received by the "
+            "A submission concerning you (reference {{submission_reference}}) has been received by the "
             "Office of the Public Service Commission.\n\n"
             "You can check its progress at any time, without needing to log in, using this "
             "tracking code:\n\n"
@@ -755,11 +753,11 @@ DEFAULT_EMAIL_TEMPLATES = [
         "name": "Returned for clarification",
         "category": "submission_workflow",
         "description": "Notifies the submitter when PSC returns a submission for clarification.",
-        "placeholders": _ph("submission_reference, submission_title, submission_url, new_stage"),
+        "placeholders": _ph("submission_reference, submission_url, new_stage"),
         "subject_template": "Submission returned: {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "Your submission \"{{submission_title}}\" ({{submission_reference}}) was returned for clarification.\n"
+            "Your submission {{submission_reference}} was returned for clarification.\n"
             "Stage: {{new_stage}}.\n\n"
             "View submission: {{submission_url}}"
         ),
@@ -770,11 +768,11 @@ DEFAULT_EMAIL_TEMPLATES = [
         "name": "Submission resubmitted",
         "category": "submission_workflow",
         "description": "Notifies the unit manager when a submission is resubmitted after clarification.",
-        "placeholders": _ph("submission_reference, submission_title, submission_url, new_stage"),
+        "placeholders": _ph("submission_reference, submission_url, new_stage"),
         "subject_template": "Resubmitted: {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "{{submission_title}} ({{submission_reference}}) has been resubmitted after clarification.\n"
+            "Submission {{submission_reference}} has been resubmitted after clarification.\n"
             "Stage: {{new_stage}}.\n\n"
             "View submission: {{submission_url}}"
         ),
@@ -785,11 +783,11 @@ DEFAULT_EMAIL_TEMPLATES = [
         "name": "Forwarded to Commission",
         "category": "submission_workflow",
         "description": "Notifies Secretary and Commissioners that a submission is ready for Commission.",
-        "placeholders": _ph("submission_reference, submission_title, submission_url, new_stage"),
+        "placeholders": _ph("submission_reference, submission_url, new_stage"),
         "subject_template": "Ready for Commission: {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "{{submission_title}} ({{submission_reference}}) has been forwarded to the Commission.\n"
+            "Submission {{submission_reference}} has been forwarded to the Commission.\n"
             "Stage: {{new_stage}}.\n\n"
             "View submission: {{submission_url}}"
         ),
@@ -800,11 +798,11 @@ DEFAULT_EMAIL_TEMPLATES = [
         "name": "Deferred back to ministry/HR",
         "category": "submission_workflow",
         "description": "Notifies the submitter when the Commission defers a matter back to the ministry.",
-        "placeholders": _ph("submission_reference, submission_title, submission_url, new_stage"),
+        "placeholders": _ph("submission_reference, submission_url, new_stage"),
         "subject_template": "Deferred back to ministry: {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "The Commission has deferred \"{{submission_title}}\" ({{submission_reference}}) back to your ministry for further action.\n"
+            "The Commission has deferred submission {{submission_reference}} back to your ministry for further action.\n"
             "Stage: {{new_stage}}.\n\n"
             "View submission: {{submission_url}}"
         ),
@@ -815,11 +813,11 @@ DEFAULT_EMAIL_TEMPLATES = [
         "name": "Awaiting DG endorsement",
         "category": "submission_workflow",
         "description": "Notifies the Head of Agency (DG) when Ministry HR submits a paper for their endorsement.",
-        "placeholders": _ph("submission_reference, submission_title, submission_url, new_stage"),
+        "placeholders": _ph("submission_reference, submission_url, new_stage"),
         "subject_template": "Endorsement required: {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "\"{{submission_title}}\" ({{submission_reference}}) has been submitted by your Ministry HR "
+            "A submission ({{submission_reference}}) has been submitted by your Ministry HR "
             "and is awaiting your endorsement before it is sent to the Public Service Commission.\n\n"
             "Please review and either endorse it to the PSC or return it to HR with your comments.\n\n"
             "View submission: {{submission_url}}"
@@ -831,12 +829,12 @@ DEFAULT_EMAIL_TEMPLATES = [
         "name": "Returned by DG for changes",
         "category": "submission_workflow",
         "description": "Notifies Ministry HR when the Head of Agency (DG) returns a submission to draft for changes.",
-        "placeholders": _ph("submission_reference, submission_title, submission_url, new_stage, remarks"),
+        "placeholders": _ph("submission_reference, submission_url, new_stage"),
         "subject_template": "Returned for changes: {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "The Director-General returned \"{{submission_title}}\" ({{submission_reference}}) to you for changes.\n\n"
-            "Comment from the Director-General:\n{{remarks}}\n\n"
+            "The Director-General returned submission {{submission_reference}} to you for changes.\n\n"
+            "Open the submission in SCDMS to read the Director-General's comments.\n\n"
             "Please make the requested changes and resubmit for endorsement.\n\n"
             "View submission: {{submission_url}}"
         ),
@@ -848,12 +846,12 @@ DEFAULT_EMAIL_TEMPLATES = [
         "category": "submission_workflow",
         "description": "Notifies managers and submitter when the Commission approves a submission.",
         "placeholders": _ph(
-            "submission_reference, submission_title, submission_url, new_stage, decision_label"
+            "submission_reference, submission_url, new_stage, decision_label"
         ),
         "subject_template": "Submission approved: {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "\"{{submission_title}}\" ({{submission_reference}}) has been {{decision_label}} by the Commission.\n"
+            "Submission {{submission_reference}} has been {{decision_label}} by the Commission.\n"
             "Stage: {{new_stage}}.\n\n"
             "View submission: {{submission_url}}"
         ),
@@ -865,12 +863,12 @@ DEFAULT_EMAIL_TEMPLATES = [
         "category": "submission_workflow",
         "description": "Notifies managers and submitter when the Commission rejects a submission.",
         "placeholders": _ph(
-            "submission_reference, submission_title, submission_url, new_stage, decision_label"
+            "submission_reference, submission_url, new_stage, decision_label"
         ),
         "subject_template": "Submission rejected: {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "\"{{submission_title}}\" ({{submission_reference}}) has been {{decision_label}} by the Commission.\n"
+            "Submission {{submission_reference}} has been {{decision_label}} by the Commission.\n"
             "Stage: {{new_stage}}.\n\n"
             "View submission: {{submission_url}}"
         ),
@@ -882,12 +880,12 @@ DEFAULT_EMAIL_TEMPLATES = [
         "category": "submission_workflow",
         "description": "Generic template when a submission moves between workflow stages.",
         "placeholders": _ph(
-            "submission_reference, submission_title, submission_url, previous_stage, new_stage"
+            "submission_reference, submission_url, previous_stage, new_stage"
         ),
         "subject_template": "Submission update: {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "{{submission_title}} ({{submission_reference}}) has moved from {{previous_stage}} to {{new_stage}}.\n\n"
+            "Submission {{submission_reference}} has moved from {{previous_stage}} to {{new_stage}}.\n\n"
             "View submission: {{submission_url}}"
         ),
         "body_html_template": "",
@@ -897,11 +895,11 @@ DEFAULT_EMAIL_TEMPLATES = [
         "name": "Submission allocated to you",
         "category": "submission_workflow",
         "description": "Notifies a unit officer when their manager allocates a submission to them for assessment.",
-        "placeholders": _ph("submission_reference, submission_title, submission_url, manager_name"),
+        "placeholders": _ph("submission_reference, submission_url"),
         "subject_template": "Assigned to you: {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "{{manager_name}} has allocated \"{{submission_title}}\" ({{submission_reference}}) "
+            "Your unit manager has allocated submission {{submission_reference}} "
             "to you for assessment.\n\n"
             "Open the submission: {{submission_url}}"
         ),
@@ -912,12 +910,12 @@ DEFAULT_EMAIL_TEMPLATES = [
         "name": "Submission ready for your review",
         "category": "submission_workflow",
         "description": "Notifies a unit manager when a principal/senior officer submits their completed checklist review or assessment back for the manager to advance.",
-        "placeholders": _ph("submission_reference, submission_title, submission_url, assignee_name, work_stage"),
+        "placeholders": _ph("submission_reference, submission_url, work_stage"),
         "subject_template": "Ready for your review: {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "{{assignee_name}} has submitted \"{{submission_title}}\" ({{submission_reference}}) "
-            "back to you after completing their {{work_stage}}.\n\n"
+            "A submission ({{submission_reference}}) is awaiting your review. The officer you "
+            "assigned has completed their {{work_stage}}.\n\n"
             "Review it and advance the stage when ready: {{submission_url}}"
         ),
         "body_html_template": "",
@@ -927,11 +925,11 @@ DEFAULT_EMAIL_TEMPLATES = [
         "name": "Task assigned to you",
         "category": "tasks",
         "description": "Sent when a commission implementation task is allocated or staff are assigned.",
-        "placeholders": _ph("task_title, task_url, submission_reference, due_date"),
-        "subject_template": "Task assigned: {{task_title}}",
+        "placeholders": _ph("task_url, submission_reference, due_date"),
+        "subject_template": "Task assigned: {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "You have been assigned a commission task: {{task_title}}.\n"
+            "You have been assigned a commission task.\n"
             "Submission: {{submission_reference}}\n"
             "Due date: {{due_date}}\n\n"
             "Open tasks: {{task_url}}"
@@ -943,11 +941,11 @@ DEFAULT_EMAIL_TEMPLATES = [
         "name": "Task due soon",
         "category": "tasks",
         "description": "Reminder when a task due date is within the configured alert window.",
-        "placeholders": _ph("task_title, task_url, submission_reference, due_date, days_remaining"),
-        "subject_template": "Due soon: {{task_title}}",
+        "placeholders": _ph("task_url, submission_reference, due_date, days_remaining"),
+        "subject_template": "Task due soon: {{submission_reference}}",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "Task \"{{task_title}}\" ({{submission_reference}}) is due on {{due_date}}.\n"
+            "A commission task for {{submission_reference}} is due on {{due_date}}.\n"
             "Only {{days_remaining}} day(s) remaining.\n\n"
             "Open tasks: {{task_url}}"
         ),
@@ -958,11 +956,11 @@ DEFAULT_EMAIL_TEMPLATES = [
         "name": "Subtask due soon",
         "category": "tasks",
         "description": "Reminder when a subtask due date is within the alert window.",
-        "placeholders": _ph("task_title, parent_task_title, task_url, due_date, days_remaining"),
-        "subject_template": "Subtask due soon: {{task_title}}",
+        "placeholders": _ph("task_url, due_date, days_remaining"),
+        "subject_template": "Subtask due soon ({{due_date}})",
         "body_text_template": (
             "Dear {{firstname}},\n\n"
-            "Subtask \"{{task_title}}\" (under {{parent_task_title}}) is due on {{due_date}}.\n"
+            "One of your commission subtasks is due on {{due_date}}.\n"
             "Only {{days_remaining}} day(s) remaining.\n\n"
             "Open tasks: {{task_url}}"
         ),

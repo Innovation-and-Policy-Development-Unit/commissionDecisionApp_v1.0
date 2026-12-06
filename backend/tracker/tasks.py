@@ -3584,7 +3584,7 @@ def escalate_overdue_assessments():
                     user=sub.assigned_to,
                     subject=f'[OVERDUE] Assessment deadline passed — {ref}',
                     body=(
-                        f'Submission {ref} ({sub.title}) has passed its assessment deadline.\n'
+                        f'Submission {ref} has passed its assessment deadline.\n'
                         f'It has been {days_overdue} day(s) past the deadline.\n'
                         f'Please prioritise completing the assessment.'
                     ),
@@ -3605,9 +3605,8 @@ def escalate_overdue_assessments():
                     user=sec,
                     subject=f'[ESCALATION] Assessment {days_overdue}d overdue — {ref}',
                     body=(
-                        f'Submission {ref} ({sub.title}) is now {days_overdue} day(s) past its '
+                        f'Submission {ref} is now {days_overdue} day(s) past its '
                         f'assessment deadline and has not been completed.\n'
-                        f'Assigned officer: {sub.assigned_to or "unassigned"}\n'
                         f'Please follow up with the responsible unit.'
                     ),
                 )
@@ -3809,7 +3808,7 @@ def remind_overdue_dg_endorsements():
                     subject=f'[ACTION REQUIRED] Endorsement overdue — {sub.reference_number}',
                     body=(
                         f'Dear {dg.get_full_name() or dg.username},\n\n'
-                        f'Submission "{sub.title}" ({sub.reference_number}) has been awaiting '
+                        f'Submission {sub.reference_number} has been awaiting '
                         f'your endorsement for more than {DG_SLA_DAYS} working days.\n\n'
                         f'Please log in to review and endorse or return the submission.'
                     ),
@@ -3925,7 +3924,7 @@ def notify_overdue_implementation_reports():
                     subject=f'[OVERDUE] Implementation report — {sub.reference_number}',
                     body=(
                         f'Dear {mgr.get_full_name() or mgr.username},\n\n'
-                        f'The implementation report for "{sub.title}" ({sub.reference_number}) '
+                        f'The implementation report for submission {sub.reference_number} '
                         f'is {days_overdue} day(s) past its due date ({sub.implementation_due_date}).\n\n'
                         f'Current status: {sub.get_implementation_status_display()}\n\n'
                         f'Please follow up with the assigned implementation team.'
@@ -4073,7 +4072,7 @@ def remind_unacknowledged_decision_services():
                 body=(
                     f'Dear {user.get_full_name() or user.username},\n\n'
                     f'The Public Service Commission served its decision on '
-                    f'"{submission.title}" ({submission.reference_number}) '
+                    f'submission {submission.reference_number} '
                     f'{days_waiting} day(s) ago. Receipt has not yet been acknowledged.\n\n'
                     f'Please log in to SCDMS and acknowledge receipt of the outcome letter.'
                 ),

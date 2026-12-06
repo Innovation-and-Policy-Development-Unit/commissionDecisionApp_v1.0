@@ -193,10 +193,8 @@ def serve_decision(submission, *, served_by, letter_subject: str, letter_body: s
             subject=f"[ACTION REQUIRED] Commission decision served — {submission.reference_number}",
             body=(
                 f"Dear {user.get_full_name() or user.username},\n\n"
-                f'The Public Service Commission\'s decision on "{submission.title}" '
-                f"({submission.reference_number}) has been formally served on your ministry.\n\n"
-                f"Outcome: {outcome_label}\n"
-                f"Subject: {letter_subject or '—'}\n\n"
+                f"The Public Service Commission's decision on submission "
+                f"{submission.reference_number} has been formally served on your ministry.\n\n"
                 f"Please log in to SCDMS, review the outcome letter, and acknowledge "
                 f"receipt. The acknowledgement is recorded with your name and a timestamp.\n"
             ),
@@ -235,10 +233,9 @@ def acknowledge_service(service, *, user, note: str = ""):
         service.served_by,
         subject=f"Decision service acknowledged — {submission.reference_number}",
         body=(
-            f"{user.get_full_name() or user.username} ({submission.ministry.name}) "
-            f"acknowledged receipt of the served decision on "
+            f"The ministry acknowledged receipt of the served decision on "
             f"{timezone.localtime(service.acknowledged_at):%d %B %Y at %H:%M}."
-            + (f"\n\nNote from the ministry: {note}" if note else "")
+            + ("\n\nThe ministry left a note. Open the submission in SCDMS to read it." if note else "")
         ),
     )
 

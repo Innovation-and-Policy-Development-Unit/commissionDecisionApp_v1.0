@@ -32,7 +32,7 @@ def dispatch_pending_emails() -> dict[str, int]:
             emailed=False,
             channel__in=[Notification.Channel.EMAIL, Notification.Channel.BOTH],
         )
-        .select_related("recipient")
+        .select_related("recipient", "submission")
         .order_by("created_at")[:BATCH_LIMIT]
     )
 
@@ -51,13 +51,25 @@ def dispatch_pending_emails() -> dict[str, int]:
             stats["skipped"] += 1
             continue
 
-        body = (notif.body or "").strip() or notif.title
+        # The in-app title and body can carry submission titles, names and
+        # comments. Email goes through an external provider, so it only says
+        # there is a notification (with the reference) and links to it.
+        ref = notif.submission.reference_number if notif.submission_id else ""
+        subject = f"SCDMS notification — {ref}" if ref else "SCDMS notification"
+        body = (
+            f"You have a new notification in SCDMS about submission {ref}."
+            if ref else "You have a new notification in SCDMS."
+        )
         link_url = f"{get_frontend_base_url()}{notif.link}" if notif.link else ""
+        if not link_url and notif.submission_id:
+            link_url = f"{get_frontend_base_url()}/submissions/{notif.submission_id}"
         if link_url:
             body += f"\n\nOpen in SCDMS: {link_url}"
+        else:
+            body += f"\n\nSign in to SCDMS to read it: {get_frontend_base_url()}"
         try:
             msg = EmailMultiAlternatives(
-                subject=notif.title,
+                subject=subject,
                 body=body,
                 from_email=from_email,
                 to=[recipient],

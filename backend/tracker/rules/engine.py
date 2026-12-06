@@ -95,10 +95,10 @@ def _alert_flag(rule, flag, adapter, now):
             html = (
                 "<div style='font-family:Segoe UI,Arial,sans-serif;color:#0f172a'>"
                 f"<h3 style='margin:0 0 6px'>{escape(title)}</h3>"
-                f"<p style='margin:0 0 4px'><strong>{escape(str(pl['ref']))}</strong> — {escape(str(pl['title']))}</p>"
+                f"<p style='margin:0 0 4px'><strong>{escape(str(pl['ref']))}</strong></p>"
                 f"<p style='color:#64748b;font-size:13px'>{escape(rule.description or '')}</p>{cta}</div>"
             )
-            msg = EmailMultiAlternatives(subject=title[:200], body=body,
+            msg = EmailMultiAlternatives(subject=title[:200], body=str(pl['ref']),  # no title: email leaves the server
                                          from_email=dj_settings.DEFAULT_FROM_EMAIL, to=emails)
             msg.attach_alternative(html, "text/html")
             msg.send(fail_silently=True)
@@ -177,7 +177,7 @@ def maybe_send_digest(now=None):
         if not items:
             continue
         rows = "".join(
-            f"<li>{escape(str(pl['ref']))} — {escape(str(pl['title']))}</li>" for pl in items[:25]
+            f"<li>{escape(str(pl['ref']))}</li>" for pl in items[:25]
         )
         sections += f"<h4 style='margin:14px 0 4px'>{_LEVEL_LABEL[level]} — {len(items)}</h4><ul>{rows}</ul>"
 

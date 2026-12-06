@@ -73,7 +73,7 @@ def _send_notify(automation, adapter, obj, users, message, simulate):
             html = (
                 "<div style='font-family:Segoe UI,Arial,sans-serif;color:#0f172a'>"
                 f"<h3 style='margin:0 0 6px'>{escape(automation.name)}</h3>"
-                f"<p><strong>{escape(str(desc['ref']))}</strong> — {escape(str(desc['title']))}</p>"
+                f"<p><strong>{escape(str(desc['ref']))}</strong></p>"
                 f"<p>{escape(message)}</p>{cta}</div>"
             )
             msg = EmailMultiAlternatives(subject=f"[SCDMS] {automation.name}"[:200], body=message,
