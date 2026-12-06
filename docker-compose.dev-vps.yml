@@ -1,0 +1,76 @@
+# Development copy on the GoDaddy VPS (opsc-scdms.org): the system only,
+# with seeded dummy data. NEVER restore a production backup here.
+#
+#   docker compose --env-file .env.dev -f docker-compose.yml -f docker-compose.dev-vps.yml up -d --build
+#
+# Caddy in front: automatic HTTPS (Let's Encrypt), a password prompt on every
+# request, and noindex. Nothing else is reachable from the internet — the
+# base file's web (8080) and Mailpit (1025/8025) host ports are closed here;
+# Mailpit's inbox is reached through an SSH tunnel (docs/deployment-dev-vps.md).
+# Needs Docker Compose 2.24.4+ for !reset / !override.
+
+services:
+  caddy:
+    image: caddy:2.8-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DEV_DOMAIN: ${DEV_DOMAIN:?Set DEV_DOMAIN in .env.dev}
+      DEV_BASIC_AUTH_USER: ${DEV_BASIC_AUTH_USER:?Set DEV_BASIC_AUTH_USER in .env.dev}
+      DEV_BASIC_AUTH_HASH: ${DEV_BASIC_AUTH_HASH:?Set DEV_BASIC_AUTH_HASH in .env.dev}
+    volumes:
+      - ./deploy/dev-vps/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+    networks:
+      - app
+    restart: unless-stopped
+
+  web:
+    ports: !reset []
+
+  mailpit:
+    # Loopback only: open on the public interface it would be an open mail
+    # relay and inbox (the Mailpit ports incident).
+    ports: !override
+      - "127.0.0.1:8025:8025"
+
+  backend:
+    env_file: !override
+      - .env.dev
+    environment:
+      AUTO_SEED: "1"           # dummy submissions; this copy never holds real data
+      SMTP_HOST: mailpit       # every email stays in Mailpit, never reaches a real inbox
+      SMTP_PORT: "1025"
+      SMTP_USER: ""
+      SMTP_PASSWORD: ""
+      SECURE_SSL_REDIRECT: "false"  # Caddy already forces HTTPS
+      # No cloud backup destination on a dev copy.
+      GOOGLE_CLIENT_ID: ""
+      MS365_CLIENT_ID: ""
+
+  celery_worker:
+    env_file: !override
+      - .env.dev
+    environment:
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_USER: ""
+      SMTP_PASSWORD: ""
+      GOOGLE_CLIENT_ID: ""
+      MS365_CLIENT_ID: ""
+
+  celery_beat:
+    env_file: !override
+      - .env.dev
+
+  redis:
+    env_file: !override
+      - .env.dev
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -398,65 +398,87 @@ def run_backup():
         log.error("BACKUP_SCHEDULED | failed: %s", exc)
 
 
-@shared_task(bind=True, max_retries=4)
-def push_backup_to_cloud(self, filename):
-    """Upload one backup file to whichever cloud provider is connected
-    (currently: Google Drive only). Called from the end of
-    backup_db.py's Command.handle() — the single choke point both the
-    manual "Run Backup Now" button and the scheduled Celery Beat path
-    already funnel through — and from BackupViewSet.cloud_push for an
-    on-demand push of an already-stored file. Also re-queued by
-    retry_pending_cloud_backups (below) for anything still unsynced by
-    noon the next day.
+def _oauth_client(provider):
+    """The upload module for an OAuth cloud-backup provider."""
+    from . import google_drive_backup, onedrive_backup
+    from .models import CloudBackupConnection
 
-    Refreshes the access token if expired. On a persistent auth
-    failure (refresh token revoked/expired at the Google end), flips the
-    connection to needs_reconnect instead of failing silently — the admin
-    UI surfaces that state. A transient network failure (the govt network's
-    outbound path is unreliable overnight — see scdms-cloudflare-tunnel-
-    flakiness) is retried with backoff instead, since it's neither an auth
-    problem nor permanent."""
-    from . import backup_crypto, google_drive_backup
-    from .audit import log_action as _log
+    return {
+        CloudBackupConnection.Provider.GOOGLE_DRIVE: google_drive_backup,
+        CloudBackupConnection.Provider.ONEDRIVE: onedrive_backup,
+    }[provider]
+
+
+def _fresh_access_token(conn, client):
+    """Decrypt the stored access token, refreshing it first if it has expired.
+    Updates conn's token fields in memory; the caller saves them."""
     from .crypto_utils import decrypt, encrypt
+
+    access_token = decrypt(conn.access_token_encrypted)
+    if conn.token_expires_at and conn.token_expires_at <= timezone.now():
+        refreshed = client.refresh_access_token(decrypt(conn.refresh_token_encrypted))
+        access_token = refreshed["access_token"]
+        conn.access_token_encrypted = encrypt(access_token)
+        conn.refresh_token_encrypted = encrypt(refreshed["refresh_token"])
+        conn.token_expires_at = timezone.now() + timezone.timedelta(seconds=refreshed["expires_in"])
+    return access_token
+
+
+def _push_oauth_backup(task, filename, provider):
+    """Upload one backup file to an OAuth provider (Google Drive or Microsoft
+    365 OneDrive), if that provider is connected.
+
+    Refreshes the access token if expired. On a persistent auth failure
+    (refresh token revoked/expired at the provider), flips the connection to
+    needs_reconnect instead of failing silently — the admin UI surfaces that
+    state. A transient network failure (the govt network's outbound path is
+    unreliable overnight — see scdms-cloudflare-tunnel-flakiness) is retried
+    with backoff instead, since it's neither an auth problem nor permanent."""
+    from . import backup_crypto
+    from .audit import log_action as _log
     from .models import AuditLog as _AL, CloudBackupConnection
 
     conn = CloudBackupConnection.objects.filter(
-        provider=CloudBackupConnection.Provider.GOOGLE_DRIVE,
-        status=CloudBackupConnection.Status.CONNECTED,
+        provider=provider, status=CloudBackupConnection.Status.CONNECTED,
     ).first()
     if not conn:
         return  # nothing connected — normal, no-op
+    client = _oauth_client(provider)
 
     filepath = os.path.join(os.getenv("BACKUP_DIR", "/var/backups/scdms"), filename)
     if not os.path.isfile(filepath):
-        log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | reason=missing on disk", filename)
+        log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | provider=%s | reason=missing on disk", filename, provider)
         return
 
+    def _needs_reconnect(exc):
+        conn.status = CloudBackupConnection.Status.NEEDS_RECONNECT
+        conn.last_push_error = str(exc)
+        conn.save(update_fields=["status", "last_push_error"])
+        log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | provider=%s | reason=auth: %s", filename, provider, exc)
+        _log(None, _AL.Action.BACKUP, resource_type="CloudBackupPush", resource_label=filename,
+             description=f"Backup push to {conn.get_provider_display()} failed — connection needs to be redone: {exc}")
+
+    def _record_error(exc):
+        conn.last_push_error = str(exc)
+        conn.save(update_fields=["last_push_error"])
+
     try:
-        access_token = decrypt(conn.access_token_encrypted)
-        if conn.token_expires_at and conn.token_expires_at <= timezone.now():
-            refresh_token = decrypt(conn.refresh_token_encrypted)
-            refreshed = google_drive_backup.refresh_access_token(refresh_token)
-            access_token = refreshed["access_token"]
-            conn.access_token_encrypted = encrypt(access_token)
-            conn.refresh_token_encrypted = encrypt(refreshed["refresh_token"])
-            conn.token_expires_at = timezone.now() + timezone.timedelta(seconds=refreshed["expires_in"])
+        access_token = _fresh_access_token(conn, client)
 
         # The backup is encrypted here, so the cloud account only ever holds ciphertext.
         content, upload_name = backup_crypto.encrypt_for_cloud(filepath, filename)
-        google_drive_backup.upload_backup_file(access_token, upload_name, content)
+        client.upload_backup_file(access_token, upload_name, content)
 
         conn.last_pushed_at = timezone.now()
         conn.last_push_error = ""
         conn.save(update_fields=["access_token_encrypted", "refresh_token_encrypted",
                                   "token_expires_at", "last_pushed_at", "last_push_error"])
         log.info("BACKUP_CLOUD_PUSH | file=%s | provider=%s | account=%s",
-                  filename, conn.provider, conn.connected_email)
+                 filename, conn.provider, conn.connected_email)
         _log(None, _AL.Action.BACKUP, resource_type="CloudBackupPush", resource_label=filename,
              description=f"Backup pushed to {conn.get_provider_display()} ({conn.connected_email}): {filename}")
 
-        # Mirror the same retention window on the Drive side — otherwise
+        # Mirror the same retention window in the cloud folder — otherwise
         # every day's uniquely-named backup would accumulate there forever
         # even though local disk prunes on schedule. Best-effort: a cleanup
         # failure should never be treated as the push itself failing.
@@ -466,74 +488,77 @@ def push_backup_to_cloud(self, filename):
             setting = SystemSetting.objects.filter(key="BACKUP_RETENTION_DAYS").first()
             if setting:
                 retention_days = int(setting.value)
-            removed = google_drive_backup.delete_old_backups(access_token, retention_days)
+            removed = client.delete_old_backups(access_token, retention_days)
             if removed:
-                log.info("BACKUP_CLOUD_PRUNE | removed=%d | older_than_days=%d", removed, retention_days)
+                log.info("BACKUP_CLOUD_PRUNE | provider=%s | removed=%d | older_than_days=%d",
+                         provider, removed, retention_days)
         except Exception as exc:
-            log.warning("BACKUP_CLOUD_PRUNE_FAILED | %s", exc)
+            log.warning("BACKUP_CLOUD_PRUNE_FAILED | provider=%s | %s", provider, exc)
     except backup_crypto.BackupEncryptionNotConfigured as exc:
         # Fail closed: never upload a plain backup because a key is missing. Not an auth problem, no retry.
-        conn.last_push_error = str(exc)
-        conn.save(update_fields=["last_push_error"])
-        log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | reason=no encryption key", filename)
-    except google_drive_backup.GoogleDriveAuthError as exc:
-        conn.status = CloudBackupConnection.Status.NEEDS_RECONNECT
-        conn.last_push_error = str(exc)
-        conn.save(update_fields=["status", "last_push_error"])
-        log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | reason=auth: %s", filename, exc)
-        _log(None, _AL.Action.BACKUP, resource_type="CloudBackupPush", resource_label=filename,
-             description=f"Backup push to {conn.get_provider_display()} failed — connection needs to be redone: {exc}")
+        _record_error(exc)
+        log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | provider=%s | reason=no encryption key", filename, provider)
+    except client.AuthError as exc:
+        _needs_reconnect(exc)
     except requests.exceptions.HTTPError as exc:
-        # A 401/403 straight from the Drive API (as opposed to our own
+        # A 401/403 straight from the storage API (as opposed to our own
         # token exchange/refresh) still means the connection is unusable —
-        # most commonly the admin didn't grant the Drive permission on
-        # Google's consent screen (it's an individually togglable checkbox
-        # there), leaving a valid-but-underscoped token. Surface it the
-        # same way as GoogleDriveAuthError rather than leaving status
-        # "connected" with a buried error message.
+        # most commonly a permission not granted on the consent screen,
+        # leaving a valid-but-underscoped token.
         status_code = exc.response.status_code if exc.response is not None else None
         if status_code in (401, 403):
-            conn.status = CloudBackupConnection.Status.NEEDS_RECONNECT
-            conn.last_push_error = str(exc)
-            conn.save(update_fields=["status", "last_push_error"])
-            log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | reason=auth: %s", filename, exc)
-            _log(None, _AL.Action.BACKUP, resource_type="CloudBackupPush", resource_label=filename,
-                 description=f"Backup push to {conn.get_provider_display()} failed — connection needs to be redone: {exc}")
-        elif status_code and status_code >= 500 and self.request.retries < self.max_retries:
-            conn.last_push_error = str(exc)
-            conn.save(update_fields=["last_push_error"])
-            log.warning("BACKUP_CLOUD_PUSH_RETRY | file=%s | attempt=%d/%d | reason=drive_5xx: %s",
-                        filename, self.request.retries + 1, self.max_retries, exc)
-            self.retry(exc=exc, countdown=min(60 * (2 ** self.request.retries), 900))
+            _needs_reconnect(exc)
+        elif status_code and status_code >= 500 and task.request.retries < task.max_retries:
+            _record_error(exc)
+            log.warning("BACKUP_CLOUD_PUSH_RETRY | file=%s | provider=%s | attempt=%d/%d | reason=5xx: %s",
+                        filename, provider, task.request.retries + 1, task.max_retries, exc)
+            task.retry(exc=exc, countdown=min(60 * (2 ** task.request.retries), 900))
         else:
-            conn.last_push_error = str(exc)
-            conn.save(update_fields=["last_push_error"])
-            log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | %s", filename, exc)
+            _record_error(exc)
+            log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | provider=%s | %s", filename, provider, exc)
     except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
-        # Outbound network unreachable — the govt network's egress path is
-        # unreliable outside business hours (see scdms-cloudflare-tunnel-
-        # flakiness memory), most often exactly when the scheduled evening
-        # backup runs. Not an auth problem, so don't touch conn.status —
-        # just retry with backoff. Anything still unsynced after retries
-        # are exhausted gets picked up by retry_pending_cloud_backups at
-        # noon the next day, once connectivity has historically recovered.
-        conn.last_push_error = str(exc)
-        conn.save(update_fields=["last_push_error"])
-        if self.request.retries < self.max_retries:
-            log.warning("BACKUP_CLOUD_PUSH_RETRY | file=%s | attempt=%d/%d | reason=network: %s",
-                        filename, self.request.retries + 1, self.max_retries, exc)
-            self.retry(exc=exc, countdown=min(60 * (2 ** self.request.retries), 900))
-        log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | reason=network (retries exhausted, will "
-                  "retry again at next scheduled sync): %s", filename, exc)
+        # Outbound network unreachable — most often exactly when the
+        # scheduled evening backup runs. Not an auth problem, so don't touch
+        # conn.status — just retry with backoff. Anything still unsynced
+        # after retries are exhausted is picked up by
+        # retry_pending_cloud_backups at noon the next day.
+        _record_error(exc)
+        if task.request.retries < task.max_retries:
+            log.warning("BACKUP_CLOUD_PUSH_RETRY | file=%s | provider=%s | attempt=%d/%d | reason=network: %s",
+                        filename, provider, task.request.retries + 1, task.max_retries, exc)
+            task.retry(exc=exc, countdown=min(60 * (2 ** task.request.retries), 900))
+        log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | provider=%s | reason=network (retries exhausted, will "
+                  "retry again at next scheduled sync): %s", filename, provider, exc)
     except Exception as exc:
-        conn.last_push_error = str(exc)
-        conn.save(update_fields=["last_push_error"])
-        log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | %s", filename, exc)
+        _record_error(exc)
+        log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | provider=%s | %s", filename, provider, exc)
+
+
+@shared_task(bind=True, max_retries=4)
+def push_backup_to_cloud(self, filename):
+    """Upload one backup file to Google Drive, if connected. Called (through
+    queue_push_backup_to_cloud) from the end of backup_db.py's
+    Command.handle() — the single choke point both the manual "Run Backup
+    Now" button and the scheduled Celery Beat path funnel through — from
+    BackupViewSet.cloud_push for an on-demand push, and from
+    retry_pending_cloud_backups for anything still unsynced by noon."""
+    from .models import CloudBackupConnection
+
+    _push_oauth_backup(self, filename, CloudBackupConnection.Provider.GOOGLE_DRIVE)
+
+
+@shared_task(bind=True, max_retries=4)
+def push_backup_to_onedrive(self, filename):
+    """Upload one backup file to the connected Microsoft 365 OneDrive account.
+    Same behaviour as the Google Drive push."""
+    from .models import CloudBackupConnection
+
+    _push_oauth_backup(self, filename, CloudBackupConnection.Provider.ONEDRIVE)
 
 
 def queue_push_backup_to_cloud(filename):
     """Queue a push to every connected provider (each task no-ops if its own is not connected)."""
-    for task in (push_backup_to_cloud, push_backup_to_mega):
+    for task in (push_backup_to_cloud, push_backup_to_onedrive):
         try:
             task.delay(filename)
         except Exception as exc:
@@ -541,81 +566,9 @@ def queue_push_backup_to_cloud(filename):
             task(filename)
 
 
-@shared_task(bind=True, max_retries=4)
-def push_backup_to_mega(self, filename):
-    """Upload one backup file to the connected MEGA account (megatools).
-
-    Same behaviour as the Google Drive push: no-op when MEGA is not connected,
-    a rejected password flips the connection to needs_reconnect, a network
-    failure is retried with backoff (and picked up again at noon by
-    retry_pending_cloud_backups), and the retention window is mirrored."""
-    from . import backup_crypto, mega_backup
-    from .audit import log_action as _log
-    from .crypto_utils import decrypt
-    from .models import AuditLog as _AL, CloudBackupConnection
-
-    conn = CloudBackupConnection.objects.filter(
-        provider=CloudBackupConnection.Provider.MEGA,
-        status=CloudBackupConnection.Status.CONNECTED,
-    ).first()
-    if not conn:
-        return
-
-    filepath = os.path.join(os.getenv("BACKUP_DIR", "/var/backups/scdms"), filename)
-    if not os.path.isfile(filepath):
-        log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | provider=mega | reason=missing on disk", filename)
-        return
-
-    try:
-        password = decrypt(conn.refresh_token_encrypted)
-        # Encrypted here as well: MEGA also encrypts, but the file then never depends on the provider.
-        with backup_crypto.encrypted_tempfile(filepath, filename) as (enc_path, _upload_name):
-            mega_backup.upload_backup_file(conn.connected_email, password, enc_path)
-        conn.last_pushed_at = timezone.now()
-        conn.last_push_error = ""
-        conn.save(update_fields=["last_pushed_at", "last_push_error"])
-        log.info("BACKUP_CLOUD_PUSH | file=%s | provider=mega | account=%s", filename, conn.connected_email)
-        _log(None, _AL.Action.BACKUP, resource_type="CloudBackupPush", resource_label=filename,
-             description=f"Backup pushed to {conn.get_provider_display()} ({conn.connected_email}): {filename}")
-        try:
-            from .models import SystemSetting
-            retention_days = 30
-            setting = SystemSetting.objects.filter(key="BACKUP_RETENTION_DAYS").first()
-            if setting:
-                retention_days = int(setting.value)
-            removed = mega_backup.delete_old_backups(conn.connected_email, password, retention_days)
-            if removed:
-                log.info("BACKUP_CLOUD_PRUNE | provider=mega | removed=%d | older_than_days=%d", removed, retention_days)
-        except Exception as exc:
-            log.warning("BACKUP_CLOUD_PRUNE_FAILED | provider=mega | %s", exc)
-    except backup_crypto.BackupEncryptionNotConfigured as exc:
-        conn.last_push_error = str(exc)
-        conn.save(update_fields=["last_push_error"])
-        log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | provider=mega | reason=no encryption key", filename)
-    except mega_backup.MegaAuthError as exc:
-        conn.status = CloudBackupConnection.Status.NEEDS_RECONNECT
-        conn.last_push_error = str(exc)
-        conn.save(update_fields=["status", "last_push_error"])
-        log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | provider=mega | reason=auth: %s", filename, exc)
-        _log(None, _AL.Action.BACKUP, resource_type="CloudBackupPush", resource_label=filename,
-             description=f"Backup push to {conn.get_provider_display()} failed — connection needs to be redone: {exc}")
-    except mega_backup.MegaNetworkError as exc:
-        conn.last_push_error = str(exc)
-        conn.save(update_fields=["last_push_error"])
-        if self.request.retries < self.max_retries:
-            log.warning("BACKUP_CLOUD_PUSH_RETRY | file=%s | provider=mega | attempt=%d/%d | %s",
-                        filename, self.request.retries + 1, self.max_retries, exc)
-            self.retry(exc=exc, countdown=min(60 * (2 ** self.request.retries), 900))
-        log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | provider=mega | network, retries exhausted: %s", filename, exc)
-    except Exception as exc:
-        conn.last_push_error = str(exc)
-        conn.save(update_fields=["last_push_error"])
-        log.error("BACKUP_CLOUD_PUSH_FAILED | file=%s | provider=mega | %s", filename, exc)
-
-
 @shared_task
 def retry_pending_cloud_backups():
-    """Daily catch-all for backups that never made it to Google Drive.
+    """Daily catch-all for backups that never made it to the cloud copy.
 
     The scheduled backup runs in the evening, right in the window where
     this network's outbound connectivity is known to be unreliable
@@ -660,68 +613,50 @@ def retry_pending_cloud_backups():
         queue_push_backup_to_cloud(filename)
 
 
-@shared_task
-def delete_backup_from_cloud(filename):
-    """Deletes one backup file from the connected cloud provider's Drive
-    folder, if present. Called from BackupViewSet.delete_backup so a manual
-    delete in SCDMS doesn't leave an orphaned copy sitting in Drive forever
-    — mirrors the retention-window pruning in push_backup_to_cloud, but for
-    an explicit admin delete rather than age."""
-    from . import google_drive_backup
-    from .crypto_utils import decrypt, encrypt
+def _delete_from_oauth_provider(filename, provider):
+    """Delete one backup (plain or .enc name) from a connected OAuth provider's
+    "SCDMS Backups" folder, if present. Best-effort."""
     from .models import CloudBackupConnection
 
     conn = CloudBackupConnection.objects.filter(
-        provider=CloudBackupConnection.Provider.GOOGLE_DRIVE,
-        status=CloudBackupConnection.Status.CONNECTED,
+        provider=provider, status=CloudBackupConnection.Status.CONNECTED,
     ).first()
     if not conn:
         return  # nothing connected — normal, no-op
-
     try:
-        access_token = decrypt(conn.access_token_encrypted)
-        if conn.token_expires_at and conn.token_expires_at <= timezone.now():
-            refresh_token = decrypt(conn.refresh_token_encrypted)
-            refreshed = google_drive_backup.refresh_access_token(refresh_token)
-            access_token = refreshed["access_token"]
-            conn.access_token_encrypted = encrypt(access_token)
-            conn.refresh_token_encrypted = encrypt(refreshed["refresh_token"])
-            conn.token_expires_at = timezone.now() + timezone.timedelta(seconds=refreshed["expires_in"])
-            conn.save(update_fields=["access_token_encrypted", "refresh_token_encrypted", "token_expires_at"])
-
-        removed = any([google_drive_backup.delete_backup_file(access_token, name)
+        client = _oauth_client(provider)
+        access_token = _fresh_access_token(conn, client)
+        conn.save(update_fields=["access_token_encrypted", "refresh_token_encrypted", "token_expires_at"])
+        removed = any([client.delete_backup_file(access_token, name)
                        for name in (filename, filename + ".enc")])
-        log.info("BACKUP_CLOUD_DELETE | file=%s | removed=%s", filename, removed)
+        log.info("BACKUP_CLOUD_DELETE | file=%s | provider=%s | removed=%s", filename, provider, removed)
     except Exception as exc:
         # Best-effort — a failed cloud-side cleanup shouldn't be treated as
         # a bigger deal than the local delete it's following up on.
-        log.warning("BACKUP_CLOUD_DELETE_FAILED | file=%s | %s", filename, exc)
+        log.warning("BACKUP_CLOUD_DELETE_FAILED | file=%s | provider=%s | %s", filename, provider, exc)
 
 
 @shared_task
-def delete_backup_from_mega(filename):
-    """Delete one backup from the connected MEGA account's SCDMS Backups folder, if present."""
-    from . import mega_backup
-    from .crypto_utils import decrypt
+def delete_backup_from_cloud(filename):
+    """Delete one backup from Google Drive, if connected. Called from
+    BackupViewSet.delete_backup so a manual delete in SCDMS doesn't leave an
+    orphaned copy in the cloud — mirrors the retention-window pruning, but for
+    an explicit admin delete rather than age."""
     from .models import CloudBackupConnection
 
-    conn = CloudBackupConnection.objects.filter(
-        provider=CloudBackupConnection.Provider.MEGA,
-        status=CloudBackupConnection.Status.CONNECTED,
-    ).first()
-    if not conn:
-        return
-    try:
-        pw = decrypt(conn.refresh_token_encrypted)
-        removed = any([mega_backup.delete_backup_file(conn.connected_email, pw, name)
-                       for name in (filename, filename + ".enc")])
-        log.info("BACKUP_CLOUD_DELETE | file=%s | provider=mega | removed=%s", filename, removed)
-    except Exception as exc:
-        log.warning("BACKUP_CLOUD_DELETE_FAILED | file=%s | provider=mega | %s", filename, exc)
+    _delete_from_oauth_provider(filename, CloudBackupConnection.Provider.GOOGLE_DRIVE)
+
+
+@shared_task
+def delete_backup_from_onedrive(filename):
+    """Delete one backup from the connected Microsoft 365 OneDrive, if present."""
+    from .models import CloudBackupConnection
+
+    _delete_from_oauth_provider(filename, CloudBackupConnection.Provider.ONEDRIVE)
 
 
 def queue_delete_backup_from_cloud(filename):
-    for task in (delete_backup_from_cloud, delete_backup_from_mega):
+    for task in (delete_backup_from_cloud, delete_backup_from_onedrive):
         try:
             task.delay(filename)
         except Exception as exc:
@@ -3584,7 +3519,7 @@ def escalate_overdue_assessments():
                     user=sub.assigned_to,
                     subject=f'[OVERDUE] Assessment deadline passed — {ref}',
                     body=(
-                        f'Submission {ref} ({sub.title}) has passed its assessment deadline.\n'
+                        f'Submission {ref} has passed its assessment deadline.\n'
                         f'It has been {days_overdue} day(s) past the deadline.\n'
                         f'Please prioritise completing the assessment.'
                     ),
@@ -3605,9 +3540,8 @@ def escalate_overdue_assessments():
                     user=sec,
                     subject=f'[ESCALATION] Assessment {days_overdue}d overdue — {ref}',
                     body=(
-                        f'Submission {ref} ({sub.title}) is now {days_overdue} day(s) past its '
+                        f'Submission {ref} is now {days_overdue} day(s) past its '
                         f'assessment deadline and has not been completed.\n'
-                        f'Assigned officer: {sub.assigned_to or "unassigned"}\n'
                         f'Please follow up with the responsible unit.'
                     ),
                 )
@@ -3809,7 +3743,7 @@ def remind_overdue_dg_endorsements():
                     subject=f'[ACTION REQUIRED] Endorsement overdue — {sub.reference_number}',
                     body=(
                         f'Dear {dg.get_full_name() or dg.username},\n\n'
-                        f'Submission "{sub.title}" ({sub.reference_number}) has been awaiting '
+                        f'Submission {sub.reference_number} has been awaiting '
                         f'your endorsement for more than {DG_SLA_DAYS} working days.\n\n'
                         f'Please log in to review and endorse or return the submission.'
                     ),
@@ -3925,7 +3859,7 @@ def notify_overdue_implementation_reports():
                     subject=f'[OVERDUE] Implementation report — {sub.reference_number}',
                     body=(
                         f'Dear {mgr.get_full_name() or mgr.username},\n\n'
-                        f'The implementation report for "{sub.title}" ({sub.reference_number}) '
+                        f'The implementation report for submission {sub.reference_number} '
                         f'is {days_overdue} day(s) past its due date ({sub.implementation_due_date}).\n\n'
                         f'Current status: {sub.get_implementation_status_display()}\n\n'
                         f'Please follow up with the assigned implementation team.'
@@ -4073,7 +4007,7 @@ def remind_unacknowledged_decision_services():
                 body=(
                     f'Dear {user.get_full_name() or user.username},\n\n'
                     f'The Public Service Commission served its decision on '
-                    f'"{submission.title}" ({submission.reference_number}) '
+                    f'submission {submission.reference_number} '
                     f'{days_waiting} day(s) ago. Receipt has not yet been acknowledged.\n\n'
                     f'Please log in to SCDMS and acknowledge receipt of the outcome letter.'
                 ),

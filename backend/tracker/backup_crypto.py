@@ -1,7 +1,7 @@
 """Encrypt backup files before they leave the server.
 
 Backups hold the whole database and every uploaded document. The copy that goes
-to a cloud account (Google Drive or MEGA) is encrypted here first, with a key
+to a cloud account (Google Drive or Microsoft 365 OneDrive) is encrypted here first, with a key
 that stays on the SCDMS server and in the administrators' own safe place, never
 in the cloud account. Local backups on the server are left as they are.
 

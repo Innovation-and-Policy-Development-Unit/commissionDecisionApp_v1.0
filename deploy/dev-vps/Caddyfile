@@ -1,0 +1,13 @@
+# Development copy of SCDMS at the old domain — see docs/deployment-dev-vps.md.
+# Seeded dummy data only; production is scdms.psc.gov.vu.
+
+{$DEV_DOMAIN}, www.{$DEV_DOMAIN} {
+	basic_auth {
+		{$DEV_BASIC_AUTH_USER} {$DEV_BASIC_AUTH_HASH}
+	}
+	header {
+		X-Robots-Tag "noindex, nofollow"
+		X-SCDMS-Environment "development"
+	}
+	reverse_proxy web:80
+}

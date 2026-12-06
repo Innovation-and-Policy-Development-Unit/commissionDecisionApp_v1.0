@@ -39,6 +39,10 @@ class GoogleDriveAuthError(RuntimeError):
     """Token exchange/refresh failed — the connection needs to be redone."""
 
 
+# Lets tasks.py treat the OAuth providers the same way.
+AuthError = GoogleDriveAuthError
+
+
 def _require_env(name: str) -> str:
     val = os.getenv(name)
     if not val:

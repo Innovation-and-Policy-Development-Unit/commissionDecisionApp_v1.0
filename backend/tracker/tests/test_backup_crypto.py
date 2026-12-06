@@ -109,22 +109,19 @@ class PushTests(TestCase):
         self.assertNotIn(b"disciplinary", seen["content"])
         self.assertEqual(bc.decrypt_bytes(seen["content"], KEY), SECRET)
 
-    def test_mega_receives_an_encrypted_file_named_enc(self):
-        from tracker.tasks import push_backup_to_mega
+    def test_onedrive_receives_an_encrypted_file_named_enc(self):
+        from tracker.tasks import push_backup_to_onedrive
         CloudBackupConnection.objects.create(
-            provider="mega", status="connected", connected_email="a@b.co",
-            refresh_token_encrypted=crypto_utils.encrypt("pw"))
+            provider="onedrive", status="connected", connected_email="backup@example.test",
+            access_token_encrypted=crypto_utils.encrypt("tok"), refresh_token_encrypted=crypto_utils.encrypt("ref"))
         seen = {}
-
-        def fake_upload(email, pw, path):
-            seen["name"] = os.path.basename(path)
-            seen["plain"] = bc.decrypt_bytes(open(path, "rb").read(), KEY)
-
-        with mock.patch("tracker.mega_backup.upload_backup_file", side_effect=fake_upload), \
-                mock.patch("tracker.mega_backup.delete_old_backups", return_value=0):
-            push_backup_to_mega.apply(args=[self.name])
+        with mock.patch("tracker.onedrive_backup.upload_backup_file",
+                        side_effect=lambda t, n, c: seen.update(name=n, content=c)), \
+                mock.patch("tracker.onedrive_backup.delete_old_backups", return_value=0):
+            push_backup_to_onedrive.apply(args=[self.name])
         self.assertEqual(seen["name"], self.name + ".enc")
-        self.assertEqual(seen["plain"], SECRET)
+        self.assertNotIn(b"disciplinary", seen["content"])
+        self.assertEqual(bc.decrypt_bytes(seen["content"], KEY), SECRET)
 
     def test_missing_key_uploads_nothing_and_says_why(self):
         from tracker.tasks import push_backup_to_cloud

@@ -32,13 +32,31 @@ class DispatchPendingEmailsTests(TestCase):
         self.assertEqual(len(mail.outbox), 1)
 
         sent = mail.outbox[0]
-        self.assertIn("needs your checklist review", sent.body)
+        self.assertIn("You have a new notification in SCDMS", sent.body)
         self.assertIn("Open in SCDMS", sent.body)
         self.assertEqual(len(sent.alternatives), 1)
         html_body, mimetype = sent.alternatives[0]
         self.assertEqual(mimetype, "text/html")
-        self.assertIn("needs your checklist review", html_body)
+        self.assertIn("new notification", html_body)
         self.assertTrue(html_body.strip())
+
+    def test_notification_text_stays_out_of_the_email(self):
+        """Email goes out through an external provider, so the in-app title
+        and body (which can name people and papers) never go into it."""
+        Notification.objects.create(
+            recipient=self.user,
+            channel=Notification.Channel.BOTH,
+            title="Salary increase for Sam Tari",
+            body="Sam Tari's salary increase paper from Internal Affairs needs review.",
+            link="/submissions/999",
+        )
+        dispatch_pending_emails()
+        sent = mail.outbox[0]
+        html_body, _ = sent.alternatives[0]
+        for text in (sent.subject, sent.body, html_body):
+            self.assertNotIn("Sam Tari", text)
+            self.assertNotIn("salary", text.lower())
+        self.assertIn("/submissions/999", sent.body)
 
     def test_marks_notification_emailed_after_send(self):
         notif = Notification.objects.create(

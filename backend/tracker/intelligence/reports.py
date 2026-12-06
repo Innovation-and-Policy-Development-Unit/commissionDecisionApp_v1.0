@@ -100,31 +100,6 @@ def _frontend_link(report) -> str:
         return ""
 
 
-def _results_table_html(result) -> str:
-    cols = result.get("columns") or []
-    rows = result.get("rows") or []
-    if not cols or not rows:
-        return "<p style='color:#64748b'>No data for this query.</p>"
-    head = "".join(
-        f"<th style='text-align:left;padding:6px 10px;border-bottom:2px solid #e2e8f0;"
-        f"font-size:12px;color:#475569'>{escape(c.get('label', ''))}</th>"
-        for c in cols
-    )
-    body = ""
-    for r in rows[:100]:
-        tds = "".join(
-            f"<td style='padding:6px 10px;border-bottom:1px solid #f1f5f9;font-size:13px;color:#0f172a'>"
-            f"{'' if r.get(c['key']) is None else escape(str(r.get(c['key'])))}</td>"
-            for c in cols
-        )
-        body += f"<tr>{tds}</tr>"
-    extra = "" if len(rows) <= 100 else f"<p style='color:#94a3b8;font-size:11px'>Showing first 100 of {len(rows)} rows.</p>"
-    return (
-        "<table style='border-collapse:collapse;width:100%'>"
-        f"<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>{extra}"
-    )
-
-
 def _send(subject, html, recipients) -> bool:
     recipients = [e for e in (recipients or []) if isinstance(e, str) and "@" in e]
     if not recipients:
@@ -203,7 +178,10 @@ def run_report(report, *, force: bool = False) -> dict:
         f"<h2 style='margin:0 0 4px'>{escape(report.name)}</h2>"
         f"<p style='color:#64748b;font-size:12px;margin:0 0 16px'>SCDMS Intelligence · "
         f"{timezone.localtime(now).strftime('%d %b %Y %H:%M')}</p>"
-        f"{alert_line}{_results_table_html(result)}{cta}</div>"
+        # The result rows can name officers, so they stay in SCDMS: email goes
+        # out through an external provider and only says the report is ready.
+        f"{alert_line}<p style='font-size:14px'>The report is ready. Open it in SCDMS to see the results.</p>"
+        f"{cta}</div>"
     )
 
     ok = _send(subject, html, report.recipients)
