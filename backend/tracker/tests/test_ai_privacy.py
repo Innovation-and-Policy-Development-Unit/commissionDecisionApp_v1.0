@@ -302,3 +302,125 @@ class HealthAndMedicalTests(PrivacyTestBase):
         _t, err = claude_client.complete_text_with_error(system="s", user="Paper PSC-OK-8")
         self.assertIsNone(err)
         self.assertEqual(len(client.models.calls), 1)
+
+
+class MaskingLayerTests(PrivacyTestBase):
+    """The four rule-based layers added for names SCDMS has no record of."""
+
+    def mask(self, text):
+        m = privacy.Masker(enabled=True)
+        return m, m.mask(text)
+
+    # Layer 1 — more name sources
+    def test_names_from_dynamic_form_answers_are_masked(self):
+        from tracker.models import PSCFormResponse, PSCFormType
+
+        sub = self.make_submission("PSC-PRIV-L1")
+        ft = PSCFormType.objects.create(code="zz_priv_form", name="Privacy form")
+        PSCFormResponse.objects.create(
+            submission=sub, form_type=ft,
+            data={"officer_name": "Lisa Bulekone", "department_name": "Corporate Services Unit"},
+        )
+        privacy.clear_caches()
+        m, out = self.mask("Lisa Bulekone of Corporate Services Unit")
+        self.assertNotIn("Bulekone", out)
+        self.assertIn("Corporate Services Unit", out)  # an organisation, not a person
+        self.assertEqual(m.unmask(out), "Lisa Bulekone of Corporate Services Unit")
+
+    def test_admin_name_list_is_masked(self):
+        SystemSetting.objects.create(key=privacy.KEY_EXTRA_NAMES, value="Kalo Bebe\nNatuman, Rosalie Tabi")
+        privacy.clear_caches()
+        _m, out = self.mask("Kalo Bebe met Rosalie Tabi and Natuman.")
+        for name in ("Kalo", "Bebe", "Rosalie", "Tabi", "Natuman"):
+            self.assertNotIn(name, out)
+
+    # Layer 2 — context
+    def test_titles_labels_and_initials(self):
+        text = (
+            "Mr Kalo Bebe applied. Dear Mrs Tamata, Recommended by: Jean-Pierre Molisa. "
+            "Witness: Sarah Natapei. Signed by J.K. Taue. Chief Willie Bongmatur attended."
+        )
+        m, out = self.mask(text)
+        for name in ("Kalo", "Tamata", "Jean-Pierre", "Molisa", "Sarah", "Natapei", "Taue", "Bongmatur"):
+            self.assertNotIn(name, out)
+        self.assertIn("Mr [PERSON_", out)
+        self.assertIn("Dear Mrs [PERSON_", out)  # the title itself is kept
+        self.assertEqual(m.unmask(out), text)
+
+    def test_context_rules_leave_posts_and_bodies_alone(self):
+        text = "Dear Director General, Officer: Senior Policy Officer. Dear Sir/Madam"
+        self.assertEqual(self.mask(text)[1], text)
+
+    # Layer 3 — other identifiers
+    def test_dob_vnpf_bank_employee_numbers_and_addresses(self):
+        text = (
+            "DOB: 14/03/1985. Born on 2 March 1990. VNPF No 123456. Bank account no: 0123 456 789. "
+            "Employee No: E-2231. Address: Freswota 5, Port Vila; she lives in Lakatoro and comes from Lamap village."
+        )
+        m, out = self.mask(text)
+        for secret in ("14/03/1985", "2 March 1990", "123456", "0123 456 789", "E-2231", "Freswota", "Lakatoro", "Lamap"):
+            self.assertNotIn(secret, out)
+        self.assertIn("DOB: [DOB_1]", out)
+        self.assertIn("[ACCOUNT_1]", out)
+        self.assertEqual(m.unmask(out), text)
+
+    def test_ordinary_dates_and_amounts_are_kept(self):
+        text = "Effective 3 November 2026, salary 1500000 VT, section 21 of the Public Service Act."
+        self.assertEqual(self.mask(text)[1], text)
+
+    # Layer 4 — leftover check
+    def test_unknown_names_in_free_text_are_found(self):
+        m, out = self.mask("The Ministry of Health requests approval for Rosalie Tabi to act.")
+        self.assertEqual(m.leftovers(out), ["Rosalie Tabi"])
+
+    def test_ordinary_government_text_has_no_leftovers(self):
+        text = (
+            "Approval of the Public Service Commission for the Ministry of Education and Training. "
+            "The officer was transferred to Luganville under the Public Service Act."
+        )
+        m, out = self.mask(text)
+        self.assertEqual(m.leftovers(out), [])
+
+    def test_call_is_refused_and_nothing_sent_when_names_are_left(self):
+        client = self.patched_client()
+        text, err = claude_client.complete_text_with_error(
+            system="Summarise.", user="Approval sought for Rosalie Tabi to act as Director.",
+        )
+        self.assertIsNone(text)
+        self.assertIn("Rosalie Tabi", err)
+        self.assertEqual(client.models.calls, [])
+
+    def test_chat_call_is_refused_too(self):
+        client = self.patched_client()
+        _t, err = claude_client.complete_chat_with_error(
+            system="s", messages=[{"role": "user", "content": "What about Rosalie Tabi?"}],
+        )
+        self.assertIn("Rosalie Tabi", err)
+        self.assertEqual(client.models.calls, [])
+
+    def test_leftover_check_can_be_switched_off(self):
+        SystemSetting.objects.create(key=privacy.KEY_BLOCK_UNMASKED, value="false")
+        client = self.patched_client()
+        _t, err = claude_client.complete_text_with_error(system="s", user="Approval for Rosalie Tabi.")
+        self.assertIsNone(err)
+        self.assertEqual(len(client.models.calls), 1)
+
+    def test_no_ai_prompt_template_trips_the_leftover_check(self):
+        """Every built-in prompt must be sendable: none may contain a name-like run."""
+        import importlib
+        import pkgutil
+
+        import tracker.ai as aipkg
+
+        offenders = []
+        for mod in pkgutil.iter_modules(aipkg.__path__):
+            try:
+                module = importlib.import_module(f"tracker.ai.{mod.name}")
+            except Exception:
+                continue
+            for name, value in vars(module).items():
+                if name.startswith("__") or not isinstance(value, str) or len(value) < 150:
+                    continue
+                for hit in privacy.possible_names(value):
+                    offenders.append(f"{mod.name}.{name}: {hit}")
+        self.assertEqual(offenders, [])
