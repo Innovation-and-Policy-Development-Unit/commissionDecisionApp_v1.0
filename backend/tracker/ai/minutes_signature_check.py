@@ -61,7 +61,7 @@ Output valid JSON only:
   "header": {"meeting_number": "23" | null, "meeting_date": "YYYY-MM-DD" | null},
   "footer": {"last_page_label": "96 of 96" | null},
   "rows": [
-    {"section": "checked_by" | "verified_by", "position": "Chairman", "name": "Meto Kaltuepunu Nganga",
+    {"section": "checked_by" | "verified_by", "position": "Chairman", "name": "<full name as printed>",
      "signature": "seen" | "not_seen" | "unclear", "date": "05/11/2026" | null}
   ],
   "stamp_seen": true | false | null,

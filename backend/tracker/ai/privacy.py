@@ -11,17 +11,22 @@ model provider. It provides:
   Commission and medical claims — any outgoing text that mentions one of
   their reference numbers is refused;
 * a switch for sending document images/PDFs (off by default);
-* pseudonymisation: people's names, emails, phone numbers and ID numbers are
-  swapped for tokens like ``[PERSON_1]`` before sending, and swapped back in
-  the reply, so the provider never sees them.
+* pseudonymisation: people's names, emails, phone numbers, ID, VNPF, bank
+  account and employee numbers, dates of birth and addresses are swapped for
+  tokens like ``[PERSON_1]`` before sending, and swapped back in the reply, so
+  the provider never sees them;
+* a leftover check: if what is about to be sent still contains what look like
+  names SCDMS could not hide, the call is refused instead of sent.
 
 Settings live in ``SystemSetting`` (Administration → System config), with the
 Django settings / environment as the fallback default.
 
-Limits worth knowing: masking recognises names that exist in SCDMS records
-(user accounts, Form 3-7 people) plus emails, phone numbers and ID-number
-patterns. A name typed only inside free text for someone with no record, or a
-description that identifies a person without naming them, is not caught.
+Names are found four ways, all plain rules on the server: names SCDMS holds
+(accounts, form fields, an admin list), names given away by context (titles,
+labels, initials), labelled identifiers, and a final check for leftover runs
+of capitalised words that are not ordinary words. Limits worth knowing: a lone
+unknown first or last name with no title or label, or a description that
+identifies a person without naming them, is still not caught.
 """
 
 from __future__ import annotations
@@ -40,6 +45,8 @@ KEY_MASK = "AI_MASK_PERSONAL_DATA"
 KEY_IMAGES = "AI_SEND_DOCUMENT_IMAGES"
 KEY_BLOCK_SENSITIVE = "AI_BLOCK_SENSITIVE_CASES"
 KEY_DISABLED_FEATURES = "AI_DISABLED_FEATURES"
+KEY_EXTRA_NAMES = "AI_EXTRA_NAMES"          # admin list of names to mask
+KEY_BLOCK_UNMASKED = "AI_BLOCK_UNMASKED_NAMES"  # refuse calls with possible unmasked names
 
 SENSITIVE_UNITS = ("compliance",)
 # Agenda sections whose papers never go to external AI: 3. Discipline /
@@ -227,6 +234,16 @@ def check_egress(texts: Iterable[str]) -> None:
 
 
 # ── masking ─────────────────────────────────────────────────────────────────
+#
+# Four layers, all plain rules that run on the SCDMS server (no AI involved):
+#   1. Known names — every person-name field SCDMS holds, plus an admin list.
+#   2. Context — words after a title (Mr, Dr, Chief…), a label (Name:, Officer:,
+#      Dear…) or written as initials + surname (J.K. Taue).
+#   3. Other identifiers — dates of birth, VNPF, bank account and employee
+#      numbers, addresses and villages (on top of emails, phones and IDs).
+#   4. Leftover check — after masking, runs of capitalised words that are not
+#      ordinary words are treated as possible names, and the call is refused
+#      rather than sent (switchable: AI_BLOCK_UNMASKED_NAMES).
 
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # Phones: +678 / 678 prefixed, "xxx xxxx" / "xxx-xxxx", or digits after a label.
@@ -238,7 +255,51 @@ _PHONE_RE = re.compile(
 _ID_RE = re.compile(
     r"(?i:passport|national\s*id|nid|id\s*no\.?)\s*(?:no\.?|number|#|:)?\s*[A-Z0-9][A-Z0-9-]{4,}"
 )
-_TOKEN_RE = re.compile(r"\[(PERSON|EMAIL|PHONE|ID)_(\d+)\]")
+
+_MONTHS = (
+    "january|february|march|april|may|june|july|august|september|october|november|december"
+    "|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec"
+)
+_DATE = (
+    r"(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}"
+    r"|\d{4}-\d{2}-\d{2}"
+    rf"|\d{{1,2}}(?:st|nd|rd|th)?\s+(?:{_MONTHS})\.?,?\s+\d{{4}}"
+    rf"|(?:{_MONTHS})\.?\s+\d{{1,2}}(?:st|nd|rd|th)?,?\s+\d{{4}})"
+)
+# Layer 3: the value after the label is masked; the label stays readable.
+_DOB_RE = re.compile(
+    rf"(?i)\b(?:d\.?o\.?b\.?|date\s+of\s+birth|born(?:\s+on)?)\s*[:\-]?\s*(?P<v>{_DATE})"
+)
+_VNPF_RE = re.compile(r"(?i)\bVNPF\s*(?:no\.?|number|#)?\s*[:#]?\s*(?P<v>\d[\d -]{2,}\d)")
+_ACCOUNT_RE = re.compile(
+    r"(?i)\b(?:bank\s+)?(?:account|acct|a/c)\s*(?:no\.?|number|#)?\s*[:#]?\s*(?P<v>\d[\d -]{4,}\d)"
+)
+_EMPLOYEE_NO_RE = re.compile(
+    r"(?i)\b(?:employee|staff|personnel|payroll)\s*(?:no\.?|number|id|#)\s*[:#]?\s*(?P<v>[A-Z0-9][A-Z0-9/-]{2,})"
+)
+_ADDRESS_RE = re.compile(
+    r"(?i:\b(?:home\s+address|residential\s+address|postal\s+address|address|home\s+village|village|home\s+island))"
+    r"\s*:\s*(?P<v>[^\n;]{2,80}?)(?=\s*(?:\n|;|$|\.\s))"
+    r"|(?i:\b(?:resides|residing|lives|living)\s+(?:at|in))\s+(?P<v2>[A-Z][\w'’-]*(?:\s+[A-Z][\w'’-]*){0,3})"
+)
+_VILLAGE_RE = re.compile(r"\b(?P<v>[A-Z][a-z'’-]{2,}(?:\s+[A-Z][a-z'’-]{2,})?)\s+(?=[Vv]illage\b)")
+
+# Layer 2: a name is one to four capitalised words (allowing O'Brien, Jean-Pierre).
+_NAME_WORD = r"[A-Z][a-z'’]*(?:-[A-Z]?[a-z'’]+)*"
+_NAME_RUN = rf"{_NAME_WORD}(?:\s+{_NAME_WORD}){{0,3}}"
+_TITLE_RE = re.compile(
+    r"\b(?:Mr|Mrs|Ms|Miss|Mme|Mlle|Dr|Hon|Honourable|Chief|Pastor|Father|Fr|Sister|Madam|Madame|"
+    r"Monsieur|Sir|Rev|Reverend|Elder)\.?\s+(?P<v>" + _NAME_RUN + r")"
+)
+_LABEL_RE = re.compile(
+    r"(?i:\b(?:name|full\s+name|officer|employee|applicant|nominee|candidate|witness|complainant|"
+    r"respondent|appellant|incumbent|occupant|signed\s+by|signatory|prepared\s+by|approved\s+by|"
+    r"recommended\s+by|endorsed\s+by|attention|attn|c/o|dear))\b\s*[:\-]?\s*(?P<v>" + _NAME_RUN + r")"
+)
+_INITIALS_RE = re.compile(r"\b(?P<v>(?:[A-Z]\.\s?){1,3}[A-Z][a-z'’-]{2,})")
+
+_TOKEN_KINDS = ("PERSON", "EMAIL", "PHONE", "ID", "DOB", "ACCOUNT", "ADDRESS")
+_TOKEN_RE = re.compile(r"\[(" + "|".join(_TOKEN_KINDS) + r")_(\d+)\]")
 
 # Words that look like names/usernames but must never be masked.
 _STOPWORDS = {
@@ -248,8 +309,91 @@ _STOPWORDS = {
     "officer", "senior", "acting", "female", "male", "other",
 }
 
+# Capitalised words that are ordinary in public-service text. Used by layers 2
+# and 4 so that "Dear Director General" or "Public Service Commission" are not
+# taken for names. The UI translations, organisation names in the database and
+# the text's own lower-case words extend this at run time.
+_COMMON_WORDS = set("""
+a about above according act acting action actions additional administration administrative admin
+advice affairs after against agency agenda agreement agriculture all allowance also amendment an and
+annual appeal appendix application applications applicant appointed appointment approval approvals
+approve approved april are as assessment assistant at attachment attention attorney august authority
+award back bank based be because been before being below between biosecurity board branch brief budget
+business but by cabinet case cases category central certificate chairperson chairman change chief
+circular civil claim claims clerk code commission commissioner commissioners committee compliance
+conditions confidential confirmation contract contracts copy corporate council court criteria culture
+customs date dated day days dear december decision decisions delegate department deputy description
+details development director disciplinary discipline division document documents draft due during
+economic education effect effective efate eligible employee employees employment endorsement english
+environment establishment estimate evaluation evidence executive extension february file final finance
+financial first fisheries following for foreign form forms forestry french friday from fund funding
+further general government grade grant group guidelines has have head health hearing held her his
+hon honourable hospital hr human id if immigration implementation in information infrastructure inquiry
+interim internal interview into investigation is island islands it item its january job july june
+justice labour land lands law leave legal letter level lieu limited list local luganville madam
+malampa malekula management manager march matter may medical meeting member members memo minister
+ministry minutes monday month national new no nominated not notice november number october of office
+officer officers official on one only or order organisation organization other our outcome overseas
+page paper part pastor payroll penama pending pentecost performance period permanent personal
+personnel plan planning police policy port position post posts president prime principal priority
+private probation procedure process program programme project promotion proposal proposed province
+provincial public purpose qualification qualifications re recommendation recommendations recommended
+recruitment reference regional register registry regulation regulations relief report request
+required research resignation resolution resources response retirement review revised salary sanma
+santo saturday schedule scheme secretary section security senior september service services shefa
+sick sir staff standard statement status structure sub subject submission submissions summary sunday
+supervisor support tafea tanna team technical temporary term terms the their this thursday title to
+torba total trade training transfer transport travel treasury tuesday under unit units update urgent
+vacancy vanuatu vila village visa vocational water wednesday week which with women work works year
+yes youth
+mr mrs ms miss mme mlle dr fr rev reverend elder father sister monsieur madame
+""".split())
+
 _NAMES_CACHE: dict = {"at": 0.0, "regex": None}
 _NAMES_TTL = 300.0
+_VOCAB_CACHE: dict = {"at": 0.0, "words": None}
+_VOCAB_TTL = 600.0
+
+# Layer 1 sources: (app_label.Model, fields holding a person's name).
+_NAME_FIELDS = (
+    ("tracker.PSCForm37Data", ("proposed_employee_name", "director_name", "dg_name", "secretary_name")),
+    ("tracker.FormSectionSignature", ("signer_name",)),
+    ("tracker.Submission", ("dg_approval_name",)),
+    ("tracker.DeadlineReminderDraft", ("recipient_name",)),
+    ("tracker.MinuteAgendaIntake", ("action_officer",)),
+    ("tracker.RestructureSubmissionData", ("director_name", "dg_name")),
+    ("tracker.ODURestructureChecklist", ("odu_officer_assigned", "verifying_officer_name", "manager_verifier_name")),
+    ("tracker.ODURestructureBoardPaper", ("action_officer",)),
+    ("tracker.IPDUBoardPaper", ("action_officer",)),
+)
+# Dynamic form answers (PSCFormResponse / SubmissionChecklistResponse .data):
+# a key that names a person, and not one that names a place, body or post.
+_PERSON_KEY_RE = re.compile(
+    r"(?:^|_)(?:name|full_name|officer|employee|applicant|nominee|candidate|witness|incumbent|"
+    r"occupant|signatory|recommended|eligible|acting)(?:$|_)"
+)
+_NOT_PERSON_KEY_RE = re.compile(
+    r"department|ministry|position|title|unit|school|agency|organi|company|bank|village|island|"
+    r"province|post|file|document|form|course|institution|country|place|venue|project|program"
+)
+
+
+def _add_name(names: set[str], value, *, parts: bool = True) -> None:
+    value = re.sub(r"\s+", " ", str(value or "")).strip(" .,;:()")
+    if not value or len(value) > 80 or any(ch.isdigit() for ch in value):
+        return
+    names.add(value)
+    if parts:
+        for part in value.split(" "):
+            part = part.strip(".,;:()")
+            if len(part) >= 5:
+                names.add(part)
+
+
+def extra_names() -> list[str]:
+    """Names an administrator has listed for masking (one per line or comma-separated)."""
+    raw = _setting(KEY_EXTRA_NAMES, "") or ""
+    return [n.strip() for n in re.split(r"[\n,;]+", raw) if n.strip()]
 
 
 def _known_name_strings() -> set[str]:
@@ -270,24 +414,35 @@ def _known_name_strings() -> set[str]:
                 names.add(username)
     except Exception:
         logger.exception("AI_PRIVACY | could not load user names")
-    try:
-        from ..models import PSCForm37Data
 
-        for row in PSCForm37Data.objects.values_list(
-            "proposed_employee_name", "director_name", "dg_name", "secretary_name"
-        ):
-            for value in row:
-                value = (value or "").strip()
-                if not value:
+    from django.apps import apps
+
+    for label, fields in _NAME_FIELDS:
+        try:
+            model = apps.get_model(label)
+            for row in model.objects.values_list(*fields).iterator():
+                for value in row:
+                    _add_name(names, value)
+        except Exception:
+            logger.exception("AI_PRIVACY | could not load names from %s", label)
+
+    for label in ("tracker.PSCFormResponse", "tracker.SubmissionChecklistResponse"):
+        try:
+            model = apps.get_model(label)
+            for data in model.objects.values_list("data", flat=True).iterator():
+                if not isinstance(data, dict):
                     continue
-                names.add(value)
-                for part in re.split(r"\s+", value):
-                    part = part.strip(".,;:()")
-                    if len(part) >= 5:
-                        names.add(part)
-    except Exception:
-        logger.exception("AI_PRIVACY | could not load Form 3-7 names")
-    return {n for n in names if n.lower() not in _STOPWORDS and len(n) >= 3}
+                for key, value in data.items():
+                    k = str(key).lower()
+                    if isinstance(value, str) and _PERSON_KEY_RE.search(k) and not _NOT_PERSON_KEY_RE.search(k):
+                        _add_name(names, value)
+        except Exception:
+            logger.exception("AI_PRIVACY | could not load names from %s", label)
+
+    for value in extra_names():
+        _add_name(names, value, parts=False)
+
+    return {n for n in names if n.lower() not in _STOPWORDS and n.lower() not in _COMMON_WORDS and len(n) >= 3}
 
 
 def _names_regex():
@@ -303,9 +458,78 @@ def _names_regex():
     return regex
 
 
+def _vocabulary() -> set[str]:
+    """Lower-case words that are not names: built-ins, UI text and organisation names."""
+    now = time.monotonic()
+    if _VOCAB_CACHE["words"] is not None and now - _VOCAB_CACHE["at"] < _VOCAB_TTL:
+        return _VOCAB_CACHE["words"]
+    words = set(_COMMON_WORDS) | set(_STOPWORDS)
+    try:
+        from pathlib import Path
+
+        from django.conf import settings
+
+        bundles = Path(settings.BASE_DIR) / "locale_bundles"
+        for path in bundles.glob("*.json"):
+            words.update(w.lower() for w in re.findall(r"[A-Za-z][a-z'’]+", path.read_text(encoding="utf-8")))
+    except Exception:
+        logger.exception("AI_PRIVACY | could not read UI text for the vocabulary")
+    try:
+        from django.apps import apps
+
+        for label in ("tracker.Ministry", "tracker.Department", "tracker.Unit", "tracker.PSCFormType",
+                      "tracker.FormCategory", "tracker.PublicHoliday"):
+            for name in apps.get_model(label).objects.values_list("name", flat=True).iterator():
+                words.update(w.lower() for w in re.findall(r"[A-Za-z][a-z'’]+", name or ""))
+    except Exception:
+        logger.exception("AI_PRIVACY | could not read organisation names for the vocabulary")
+    # A name an admin listed is a name even if it is also an ordinary word elsewhere.
+    for name in extra_names():
+        for part in name.split():
+            words.discard(part.lower())
+    _VOCAB_CACHE.update(at=now, words=words)
+    return words
+
+
 def clear_caches() -> None:
     _REF_CACHE.update(at=0.0, regex=None)
     _NAMES_CACHE.update(at=0.0, regex=None)
+    _VOCAB_CACHE.update(at=0.0, words=None)
+
+
+def block_unmasked_enabled() -> bool:
+    return _flag(KEY_BLOCK_UNMASKED, True)
+
+
+UNMASKED_MESSAGE = (
+    "Not sent to the AI service: this text contains what look like people's names "
+    "that SCDMS could not hide ({examples}). An administrator can add them to "
+    "'Names to mask' under System configuration → AI Features; or remove them and try again."
+)
+
+_CAP_RUN_RE = re.compile(rf"(?<![\w\[])({_NAME_WORD}(?:[ \t]+{_NAME_WORD})+)")
+
+
+def possible_names(text: str) -> list[str]:
+    """Layer 4: runs of two or more capitalised words with at least two that are not
+    ordinary words (and not used in lower case elsewhere in the same text)."""
+    if not text:
+        return []
+    vocab = _vocabulary()
+    lower_in_text = {w for w in re.findall(r"\b[a-z][a-z'’]+\b", text)}
+    found: list[str] = []
+    for m in _CAP_RUN_RE.finditer(text):
+        words = m.group(1).split()
+        unknown = [
+            w for w in words
+            if len(w) >= 3
+            and w.lower().strip("'’") not in vocab
+            and w.lower() not in lower_in_text
+            and not all(part.lower() in vocab for part in w.split("-"))
+        ]
+        if len(unknown) >= 2:
+            found.append(m.group(1))
+    return found
 
 
 class Masker:
@@ -331,16 +555,71 @@ class Masker:
             self._by_token[token] = original
         return token
 
+    def _sub_group(self, regex: re.Pattern, kind: str, text: str, *, check=None) -> str:
+        """Replace only the named value group(s) of each match, keeping the label."""
+
+        def repl(m: re.Match) -> str:
+            whole = m.group(0)
+            for name in ("v", "v2"):
+                if name in m.re.groupindex and m.group(name):
+                    value = m.group(name)
+                    if check is not None and not check(value):
+                        return whole
+                    start = m.start(name) - m.start(0)
+                    return whole[:start] + self._token(kind, value) + whole[start + len(value):]
+            return whole
+
+        return regex.sub(repl, text)
+
+    def _looks_like_name(self, value: str) -> bool:
+        vocab = _vocabulary()
+        return any(w.lower().strip(".") not in vocab for w in value.split() if len(w.strip(".")) >= 2)
+
     def mask(self, text: str | None) -> str:
         if not text or not self.enabled:
             return text or ""
         out = _EMAIL_RE.sub(lambda m: self._token("EMAIL", m.group(0)), text)
+        # Layer 3 — labelled identifiers (before phones, so their digits aren't split).
+        out = self._sub_group(_DOB_RE, "DOB", out)
+        out = self._sub_group(_VNPF_RE, "ID", out)
+        out = self._sub_group(_ACCOUNT_RE, "ACCOUNT", out)
+        out = self._sub_group(_EMPLOYEE_NO_RE, "ID", out)
         out = _ID_RE.sub(lambda m: self._token("ID", m.group(0)), out)
         out = _PHONE_RE.sub(lambda m: self._token("PHONE", m.group(0)), out)
+        out = self._sub_group(_ADDRESS_RE, "ADDRESS", out)
+        out = self._sub_group(_VILLAGE_RE, "ADDRESS", out, check=self._looks_like_name)
+        # Layer 1 — names SCDMS knows.
         names = _names_regex()
         if names is not None:
             out = names.sub(lambda m: self._token("PERSON", m.group(0)), out)
+        # Layer 2 — names given away by their context.
+        out = self._sub_group(_TITLE_RE, "PERSON", out, check=self._looks_like_name)
+        out = self._sub_group(_LABEL_RE, "PERSON", out, check=self._looks_like_name)
+        out = self._sub_group(_INITIALS_RE, "PERSON", out)
         return out
+
+    def leftovers(self, *masked_texts: str) -> list[str]:
+        """Layer 4: possible names still present after masking."""
+        if not self.enabled or not block_unmasked_enabled():
+            return []
+        found: list[str] = []
+        for t in masked_texts:
+            for name in possible_names(t or ""):
+                if name not in found:
+                    found.append(name)
+        return found
+
+    def mask_all(self, *texts: str) -> list[str]:
+        """Mask several outgoing texts and refuse if any possible name is left.
+
+        Raises EgressBlocked. Only a count is logged, never the names."""
+        masked = [self.mask(t) for t in texts]
+        left = self.leftovers(*masked)
+        if left:
+            logger.warning("AI_PRIVACY | blocked: %d possible unmasked name(s)", len(left))
+            examples = ", ".join(left[:5]) + ("…" if len(left) > 5 else "")
+            raise EgressBlocked(UNMASKED_MESSAGE.format(examples=examples))
+        return masked
 
     def unmask(self, text: str | None, *, json_safe: bool = False) -> str:
         """Restore originals. ``json_safe`` escapes them for use inside a JSON string."""

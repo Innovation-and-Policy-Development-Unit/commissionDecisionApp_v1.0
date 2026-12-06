@@ -193,15 +193,19 @@ def complete_text_with_error(
         return None, "GEMINI_API_KEY is not set"
     model = get_model_id(tier)
     masker = privacy.Masker()
+    try:
+        masked_system, masked_user = masker.mask_all(system, user)
+    except privacy.EgressBlocked as exc:
+        return None, str(exc)
 
     try:
         from google.genai import types
 
         response = client.models.generate_content(
             model=model,
-            contents=masker.mask(user),
+            contents=masked_user,
             config=types.GenerateContentConfig(
-                system_instruction=masker.mask(system),
+                system_instruction=masked_system,
                 max_output_tokens=max_tokens,
             ),
         )
@@ -292,6 +296,14 @@ def complete_json_with_images(
     if not images:
         return None, "No images provided for vision extraction"
     masker = privacy.Masker()
+    try:
+        sys, masked_user = masker.mask_all(
+            f"{system.strip()}\n\n"
+            "Respond with valid JSON only. No markdown code fences or commentary.",
+            user_text,
+        )
+    except privacy.EgressBlocked as exc:
+        return None, str(exc)
 
     try:
         from google.genai import types
@@ -299,12 +311,8 @@ def complete_json_with_images(
         parts: list[types.Part] = []
         for media_type, b64 in images[:10]:
             parts.append(types.Part.from_bytes(data=base64.b64decode(b64), mime_type=media_type))
-        parts.append(types.Part.from_text(text=masker.mask(user_text)))
+        parts.append(types.Part.from_text(text=masked_user))
 
-        sys = masker.mask(
-            f"{system.strip()}\n\n"
-            "Respond with valid JSON only. No markdown code fences or commentary."
-        )
         model = get_model_id(tier)
         response = client.models.generate_content(
             model=model,
@@ -344,6 +352,10 @@ def complete_chat_with_error(
         return None, "GEMINI_API_KEY is not set"
     model = get_model_id(tier)
     masker = privacy.Masker()
+    try:
+        masked_system, *masked_turns = masker.mask_all(system, *[m.get("content", "") for m in messages])
+    except privacy.EgressBlocked as exc:
+        return None, str(exc)
 
     try:
         from google.genai import types
@@ -351,15 +363,15 @@ def complete_chat_with_error(
         contents = [
             types.Content(
                 role="user" if m.get("role") == "user" else "model",
-                parts=[types.Part.from_text(text=masker.mask(m.get("content", "")))],
+                parts=[types.Part.from_text(text=masked)],
             )
-            for m in messages
+            for m, masked in zip(messages, masked_turns)
         ]
         response = client.models.generate_content(
             model=model,
             contents=contents,
             config=types.GenerateContentConfig(
-                system_instruction=masker.mask(system),
+                system_instruction=masked_system,
                 max_output_tokens=max_tokens,
             ),
         )
