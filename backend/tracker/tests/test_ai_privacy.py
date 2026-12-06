@@ -518,3 +518,37 @@ class OutboundApiTests(PrivacyTestBase):
         self.api.force_authenticate(self.officer)
         self.assertEqual(self.api.get("/api/ai-outbound/").status_code, 403)
         self.assertEqual(self.api.post("/api/ai-outbound/preview/", {"text": "x"}, format="json").status_code, 403)
+
+
+class FormAnswerMaskingTests(PrivacyTestBase):
+    """Form answers reach the AI as "  - key: value" lines with snake_case keys."""
+
+    def test_snake_case_labels_are_masked(self):
+        text = (
+            "Form Details:\n"
+            "  - date_of_birth: 1985-03-14\n"
+            "  - vnpf_number: 123456\n"
+            "  - bank_account_number: 0123 456 789\n"
+            "  - employee_id: E-2231\n"
+            "  - passport_number: VU123456\n"
+            "  - home_address: Freswota 5, Port Vila\n"
+            "  - phone_number: 5551234\n"
+            "  - position_title: Director of Public Health\n"
+        )
+        m = privacy.Masker(enabled=True)
+        out = m.mask(text)
+        for secret in ("1985-03-14", "123456", "0123 456 789", "E-2231", "VU123456", "Freswota", "5551234"):
+            self.assertNotIn(secret, out)
+        self.assertIn("position_title: Director of Public Health", out)
+        self.assertEqual(m.unmask(out), text)
+
+    def test_person_form_answers_are_masked_before_the_name_list_refreshes(self):
+        privacy._names_regex()  # name list cached before the new answer exists
+        text = "  - officer_name: Kalo Bebe\n  - acting_officer: Rosalie Tabi\n  - department_name: Corporate Services Unit\n"
+        m = privacy.Masker(enabled=True)
+        out = m.mask(text)
+        self.assertNotIn("Bebe", out)
+        self.assertNotIn("Rosalie", out)
+        self.assertIn("department_name: Corporate Services Unit", out)
+        self.assertEqual(m.leftovers(out), [])
+        self.assertEqual(m.unmask(out), text)

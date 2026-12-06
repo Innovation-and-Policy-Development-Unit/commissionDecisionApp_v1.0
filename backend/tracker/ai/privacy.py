@@ -262,10 +262,10 @@ _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 # Bare 7-digit numbers are left alone — they are usually amounts or post numbers.
 _PHONE_RE = re.compile(
     r"(?<![\w.-])(?:\+?678[ -]?\d{2,3}[ -]?\d{4}|\d{3}[ -]\d{4})(?![\w-])"
-    r"|(?i:(?<=tel)|(?<=phone)|(?<=mobile)|(?<=contact)|(?<=ph))[:.\s#]*\d[\d ]{4,10}\d(?![\w-])"
+    r"|(?i:(?<=tel)|(?<=phone)|(?<=mobile)|(?<=contact)|(?<=ph))(?:_?(?:no|number|num))?[:.\s#]*\d[\d ]{4,10}\d(?![\w-])"
 )
 _ID_RE = re.compile(
-    r"(?i:passport|national\s*id|nid|id\s*no\.?)\s*(?:no\.?|number|#|:)?\s*[A-Z0-9][A-Z0-9-]{4,}"
+    r"(?i:passport|national[\s_]*id|nid|id[\s_]*no\.?)[\s_]*(?:no\.?|number|#)?\s*:?\s*[A-Z0-9][A-Z0-9-]{4,}"
 )
 
 _MONTHS = (
@@ -280,17 +280,17 @@ _DATE = (
 )
 # Layer 3: the value after the label is masked; the label stays readable.
 _DOB_RE = re.compile(
-    rf"(?i)\b(?:d\.?o\.?b\.?|date\s+of\s+birth|born(?:\s+on)?)\s*[:\-]?\s*(?P<v>{_DATE})"
+    rf"(?i)\b(?:d\.?o\.?b\.?|date[\s_]+of[\s_]+birth|birth[\s_]*date|born(?:[\s_]+on)?)\s*[:\-]?\s*(?P<v>{_DATE})"
 )
-_VNPF_RE = re.compile(r"(?i)\bVNPF\s*(?:no\.?|number|#)?\s*[:#]?\s*(?P<v>\d[\d -]{2,}\d)")
+_VNPF_RE = re.compile(r"(?i)\bVNPF[\s_]*(?:no\.?|number|num|#)?\s*[:#]?\s*(?P<v>\d[\d -]{2,}\d)")
 _ACCOUNT_RE = re.compile(
-    r"(?i)\b(?:bank\s+)?(?:account|acct|a/c)\s*(?:no\.?|number|#)?\s*[:#]?\s*(?P<v>\d[\d -]{4,}\d)"
+    r"(?i)\b(?:bank[\s_]+)?(?:account|acct|a/c)[\s_]*(?:no\.?|number|#)?\s*[:#]?\s*(?P<v>\d[\d -]{4,}\d)"
 )
 _EMPLOYEE_NO_RE = re.compile(
-    r"(?i)\b(?:employee|staff|personnel|payroll)\s*(?:no\.?|number|id|#)\s*[:#]?\s*(?P<v>[A-Z0-9][A-Z0-9/-]{2,})"
+    r"(?i)\b(?:employee|staff|personnel|payroll)[\s_]*(?:no\.?|number|id|#)\s*[:#]?\s*(?P<v>[A-Z0-9][A-Z0-9/-]{2,})"
 )
 _ADDRESS_RE = re.compile(
-    r"(?i:\b(?:home\s+address|residential\s+address|postal\s+address|address|home\s+village|village|home\s+island))"
+    r"(?i:\b(?:home[\s_]+address|residential[\s_]+address|postal[\s_]+address|address|home[\s_]+village|village|home[\s_]+island))"
     r"\s*:\s*(?P<v>[^\n;]{2,80}?)(?=\s*(?:\n|;|$|\.\s))"
     r"|(?i:\b(?:resides|residing|lives|living)\s+(?:at|in))\s+(?P<v2>[A-Z][\w'’-]*(?:\s+[A-Z][\w'’-]*){0,3})"
 )
@@ -308,6 +308,8 @@ _LABEL_RE = re.compile(
     r"respondent|appellant|incumbent|occupant|signed\s+by|signatory|prepared\s+by|approved\s+by|"
     r"recommended\s+by|endorsed\s+by|attention|attn|c/o|dear))\b\s*[:\-]?\s*(?P<v>" + _NAME_RUN + r")"
 )
+# Form answers as they appear in AI context: "  - officer_name: Kalo Bebe".
+_FORM_LINE_RE = re.compile(r"(?m)^(?P<lead>[ \t]*-?[ \t]*)(?P<key>[a-z][a-z0-9_]*)[ \t]*:[ \t]*(?P<v>[^\n]{2,80}?)[ \t]*$")
 _INITIALS_RE = re.compile(r"\b(?P<v>(?:[A-Z]\.\s?){1,3}[A-Z][a-z'’-]{2,})")
 
 _TOKEN_KINDS = ("PERSON", "EMAIL", "PHONE", "ID", "DOB", "ACCOUNT", "ADDRESS")
@@ -587,6 +589,25 @@ class Masker:
         vocab = _vocabulary()
         return any(w.lower().strip(".") not in vocab for w in value.split() if len(w.strip(".")) >= 2)
 
+    def _mask_person_form_answers(self, text: str) -> str:
+        """A form answer whose key names a person ("officer_name: Kalo Bebe") is a
+        name even if SCDMS has not learned it yet (the name list refreshes every
+        few minutes)."""
+
+        def repl(m: re.Match) -> str:
+            key, value = m.group("key"), m.group("v")
+            if not _PERSON_KEY_RE.search(key) or _NOT_PERSON_KEY_RE.search(key):
+                return m.group(0)
+            if _TOKEN_RE.fullmatch(value.strip()) or any(ch.isdigit() for ch in value):
+                return m.group(0)
+            if not re.fullmatch(_NAME_RUN, value) or not self._looks_like_name(value):
+                return m.group(0)
+            start = m.start("v") - m.start(0)
+            whole = m.group(0)
+            return whole[:start] + self._token("PERSON", value) + whole[start + len(value):]
+
+        return _FORM_LINE_RE.sub(repl, text)
+
     def mask(self, text: str | None) -> str:
         if not text or not self.enabled:
             return text or ""
@@ -605,6 +626,7 @@ class Masker:
         if names is not None:
             out = names.sub(lambda m: self._token("PERSON", m.group(0)), out)
         # Layer 2 — names given away by their context.
+        out = self._mask_person_form_answers(out)
         out = self._sub_group(_TITLE_RE, "PERSON", out, check=self._looks_like_name)
         out = self._sub_group(_LABEL_RE, "PERSON", out, check=self._looks_like_name)
         out = self._sub_group(_INITIALS_RE, "PERSON", out)
