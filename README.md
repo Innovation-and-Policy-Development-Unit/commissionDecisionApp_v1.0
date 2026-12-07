@@ -52,7 +52,7 @@ It also runs the Commission's agenda and minutes process end to end (including f
 | Document annotation / signing | Fabric.js 7 + PDF.js 6 + react-cropper |
 | Rich text | TipTap 3 |
 | PDF generation | WeasyPrint + Jinja2 (Carlito font for all PDF exports) |
-| AI features | Google Gemini (`google-genai`) through a single client with privacy masking; OpenAI Whisper for meeting audio transcription |
+| AI features | Google Gemini (`google-genai`) through a single client with privacy masking |
 | Report/notebook generation | pandas, Jupyter/nbclient, Quarto, python-pptx |
 | OCR / PDF processing | PyMuPDF, pypdf, pytesseract |
 | Transactional email | Plain SMTP via `DynamicEmailBackend`: **Brevo** relay in production, Mailpit catcher in development |
@@ -97,7 +97,7 @@ It also runs the Commission's agenda and minutes process end to end (including f
                                │  backups, security scans    │
                                └─────────────┬──────────────┘
                                              │ outbound only
-                       Gemini · Whisper · Brevo SMTP · Google Drive · Microsoft 365 OneDrive
+                       Gemini · Brevo SMTP · Google Drive · Microsoft 365 OneDrive
 ```
 
 **Network segmentation** (`docker-compose.yml`): two isolated bridge networks. `internal` carries `db` and `redis` and is marked `internal: true` — no outbound internet access, even if a container on it were compromised. `app` carries `web` ↔ `backend` and gives `celery_worker` its outbound path (AI providers, SMTP relay, cloud backup). Only `web` is published to the host.
@@ -219,7 +219,7 @@ The full sitting lifecycle (see [Commission Agenda & Minutes Workflow](#commissi
 - **Flying agenda**: the Secretary opens a per-meeting window. Manager CSU can then add matters the Commission raises during the sitting, which creates a shell submission routed to the right unit, and that unit's Manager files a short brief.
 - **Live outcomes**: Manager CSU records each item's outcome during the sitting, and Commissioners see it in the Sitting Pack.
 - **Sitting Pack / Meeting Mode** for Commissioners, with sitting history, an Ask AI tab (review card + per-paper case chat), private notes, and a "My Notes" page that also lists the submission documents.
-- **Minute intake** (requires the sitting to have launched): attendance panel, real decision numbers, Action Officer matching, and AI formatting of transcripts or plain-English notes. Meetings can be recorded and transcribed with Whisper (`/meetings/capture`).
+- **Minute intake** (requires the sitting to have launched): attendance panel, real decision numbers, Action Officer matching, and AI formatting of transcripts or plain-English notes. Transcripts are pasted in; there is no audio transcription, so no meeting audio leaves the server.
 - **Minutes PDF** laid out like the Commission's signed minutes, with a print-style view.
 - **Commissioner review tracker** with daily reminders and configurable deadlines (defaults: 1 working day for the draft and Secretariat reviews, 3 for Commissioners). Manager Compliance is also a reviewer.
 - **Signed scan upload** (Secretary, Senior Admin Officer or CSU) with a progress bar, re-upload, sign-in-protected access, and an **AI signature check** that shows who signed.
@@ -316,11 +316,11 @@ Implemented features include: package validation with policy guardrail, checklis
 **Privacy controls** (`ai/privacy.py`), added after DCDT raised data sovereignty:
 
 - Names (user accounts and people in forms), emails, phone numbers and ID numbers are replaced with tokens like `[PERSON_1]` before sending and restored in the reply. This covers text, JSON and chat paths.
-- **Compliance and discipline cases are refused outright**: any outgoing text that mentions one of their reference numbers is blocked.
+- **Compliance, discipline, health and medical cases are refused outright**, whichever feature asks: the client checks every submission the calling code is working on (not only the text), and also blocks any outgoing text that mentions one of their reference numbers.
 - Document images are not sent unless an admin enables it (off by default).
-- Admin switches (`SystemSetting`): `AI_ENABLED`, `AI_MASK_PERSONAL_DATA`, `AI_SEND_DOCUMENT_IMAGES`, `AI_BLOCK_SENSITIVE_CASES`, `AI_DISABLED_FEATURES`.
+- Admin switches (`SystemSetting`): `AI_ENABLED`, `AI_MASK_PERSONAL_DATA`, `AI_SEND_DOCUMENT_IMAGES`, `AI_BLOCK_SENSITIVE_CASES`, `AI_DISABLED_FEATURES`. The per-feature switch is enforced inside the client for every feature: list a registry slug, a module name (`case_chat`) or `module.function` (`tasks.generate_dg_brief`), comma-separated.
 - Held decisions are never shown to the AI.
-- Meeting audio sent to OpenAI Whisper is **not** covered by these controls.
+- There is no audio transcription (the OpenAI Whisper path was removed), so no meeting audio is sent anywhere.
 
 See `docs/ai-claude.md` and `tracker/ai/AI_STANDARDS.md`.
 
@@ -708,8 +708,6 @@ CACHE_ENABLED=true
 GEMINI_API_KEY=<your-gemini-api-key>
 GEMINI_MODEL_HAIKU=gemini-3.5-flash-lite
 GEMINI_MODEL_SONNET=gemini-3.8-flash
-OPENAI_API_KEY=<your-openai-api-key>     # Whisper meeting transcription
-WHISPER_MODEL=whisper-1
 
 # Backups
 BACKUP_ENCRYPTION_KEY=<fernet-key>       # required for any cloud upload

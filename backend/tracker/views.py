@@ -9444,7 +9444,7 @@ Transcript source: {transcript_source or "Not recorded"}
 
 ASR / pasted transcript (review for Bislama mangling):
 ---
-{raw_transcript or "(No transcript pasted yet — paste Zoom output or run AI transcribe first.)"}
+{raw_transcript or "(No transcript pasted yet — paste the Zoom or other transcript text first.)"}
 ---
 
 Output structured minutes in clear formal English with sections: Opening, Confirmation of Previous Minutes, Agenda Items (per item: discussion, decision, action items), Any Other Business, Closing.
@@ -9979,67 +9979,6 @@ class MeetingViewSet(viewsets.ModelViewSet):
         meeting = self.get_object()
         prompt = _build_claude_minutes_prompt(meeting)
         return Response({"prompt": prompt})
-
-    @action(detail=True, methods=["post"], url_path="transcribe")
-    def transcribe_recording(self, request, pk=None):
-        """Whisper transcription + Claude refine (async Celery pipeline)."""
-        from .models import MeetingTranscript, TranscriptionStatus
-        from .tasks import run_meeting_transcription_pipeline
-
-        meeting = self.get_object()
-        profile = _profile(request.user)
-        if profile.role not in {
-            Role.PSC_SECRETARY,
-            Role.SENIOR_ADMIN_OFFICER,
-            Role.PSC_ADMIN,
-            Role.PSC_COMMISSIONER,
-        }:
-            raise PermissionDenied(
-                "Only Secretariat or Commissioners can run AI transcription."
-            )
-
-        transcript, _ = MeetingTranscript.objects.get_or_create(meeting=meeting)
-        if not (transcript.audio_file or "").strip():
-            return Response(
-                {
-                    "detail": (
-                        "No recording is linked to this meeting. "
-                        "Upload audio on Meeting Capture first."
-                    ),
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        active = {
-            TranscriptionStatus.PENDING,
-            TranscriptionStatus.TRANSCRIBING,
-            TranscriptionStatus.REFINING,
-        }
-        if transcript.transcription_status in active:
-            return Response(
-                {
-                    "detail": "Transcription is already in progress.",
-                    "transcription_status": transcript.transcription_status,
-                },
-                status=status.HTTP_409_CONFLICT,
-            )
-
-        transcript.transcription_status = TranscriptionStatus.PENDING
-        transcript.transcription_error = ""
-        transcript.save(update_fields=["transcription_status", "transcription_error"])
-
-        run_meeting_transcription_pipeline.delay(meeting.id)
-
-        return Response(
-            {
-                "detail": (
-                    "Transcription started (Whisper, then Claude cleanup). "
-                    "Refresh this page in a few minutes."
-                ),
-                "transcription_status": TranscriptionStatus.PENDING,
-            },
-            status=status.HTTP_202_ACCEPTED,
-        )
 
     _MINUTE_INTAKE_ROLES = {
         Role.PSC_SECRETARY,
@@ -13148,65 +13087,6 @@ class MinutesViewSet(viewsets.ModelViewSet):
 
         draft_minutes_from_transcript.delay(meeting_id, user_id=request.user.id)
         return Response({"detail": "Minutes generation started. Check back shortly."})
-
-    @action(detail=False, methods=["post"], url_path="transcribe")
-    def transcribe(self, request):
-        """Legacy alias — POST /meetings/{id}/transcribe/ is preferred."""
-        from .models import MeetingTranscript, TranscriptionStatus
-        from .tasks import run_meeting_transcription_pipeline
-
-        serializer = TranscriptGenerateSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        meeting_id = serializer.validated_data["meeting_id"]
-        try:
-            meeting = Meeting.objects.get(id=meeting_id)
-        except Meeting.DoesNotExist:
-            return Response({"detail": "Meeting not found."}, status=404)
-
-        profile = _profile(request.user)
-        if profile.role not in {
-            Role.PSC_SECRETARY,
-            Role.SENIOR_ADMIN_OFFICER,
-            Role.PSC_ADMIN,
-            Role.PSC_COMMISSIONER,
-        }:
-            raise PermissionDenied(
-                "Only Secretariat or Commissioners can run AI transcription."
-            )
-
-        transcript, _ = MeetingTranscript.objects.get_or_create(meeting=meeting)
-        if not (transcript.audio_file or "").strip():
-            return Response(
-                {"detail": "Upload a meeting recording before running AI transcribe."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        active = {
-            TranscriptionStatus.PENDING,
-            TranscriptionStatus.TRANSCRIBING,
-            TranscriptionStatus.REFINING,
-        }
-        if transcript.transcription_status in active:
-            return Response(
-                {"detail": "Transcription is already in progress."},
-                status=status.HTTP_409_CONFLICT,
-            )
-
-        transcript.transcription_status = TranscriptionStatus.PENDING
-        transcript.transcription_error = ""
-        transcript.save(update_fields=["transcription_status", "transcription_error"])
-        run_meeting_transcription_pipeline.delay(meeting_id)
-
-        return Response(
-            {
-                "detail": (
-                    "Transcription started (Whisper, then Claude cleanup). "
-                    "Refresh the minutes editor shortly."
-                ),
-                "transcription_status": TranscriptionStatus.PENDING,
-            },
-            status=status.HTTP_202_ACCEPTED,
-        )
 
     @action(detail=False, methods=["post"], url_path="extract-decisions")
     def extract_decisions(self, request):

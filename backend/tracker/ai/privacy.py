@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 from typing import Iterable
@@ -134,6 +135,125 @@ def disabled_features() -> set[str]:
 
 def feature_enabled(slug: str) -> bool:
     return slug not in disabled_features()
+
+
+# AI modules and the functions that call the client are matched against
+# AI_DISABLED_FEATURES by every name below, so an admin can switch a feature off
+# by its registry slug, its module name (``case_chat``) or ``module.function``
+# (``tasks.generate_dg_brief``) and it holds for every path into the client.
+_FEATURE_ALIASES = {
+    "B5_notice_of_allegation": "B5_draft_notice",
+    "checklist_autofill": "A1_auto_fill_checklist",
+    "document_classification": "A2_document_classification",
+    "submission_package_validation": "A3_missing_information",
+    "submission_quality_score": "A5_quality_score",
+    "policy_guardrail": "A6_policy_guardrail",
+    "signature_check": "A7_dg_signature_hint",
+    "case_chat": "D3_case_assistant",
+    "staff_chat": "staff_chatbot",
+    "status_chat": "D2_status_chatbot",
+    "document_extraction": "E1_ocr_extraction",
+    "meeting_briefing": "C2_meeting_briefing_pack",
+    "decision_register_report": "C1_nl_report",
+    "smart_report_interpret": "C1_nl_report",
+    "smart_search": "submission_nl_search",
+    "bilingual_comms": "bilingual_ministry_comms",
+    "implementation_subtasks": "implementation_subtask_draft",
+    "transition_helper": "transition_guidance",
+    "views.ai_smart_report_view": "C1_nl_report",
+    "tasks.process_feedback_with_ai": "feedback_triage",
+    "tasks.generate_submission_brief": "submission_executive_brief",
+    "tasks.generate_dg_brief": "dg_approval_brief",
+    "tasks.draft_minutes_from_transcript": "minutes_draft",
+    "tasks.extract_decisions_from_minutes": "decision_extract",
+    "tasks.extract_action_items_from_minutes": "C4_minutes_action_items",
+    "tasks.draft_submission_deadline_reminders": "F2_deadline_notifications",
+}
+
+_AI_MODULES = {
+    f[:-3] for f in os.listdir(os.path.dirname(os.path.abspath(__file__))) if f.endswith(".py")
+}
+_STACK_DEPTH = 30
+_SUBMISSION_HOLDERS = {"doc", "document", "item", "annotation", "attachment", "agenda_item", "placement"}
+
+
+def _tracker_frames():
+    """(module basename, function, locals) for each tracker.* frame above the
+    client, innermost first."""
+    import inspect
+
+    out = []
+    for info in inspect.stack(0)[2:_STACK_DEPTH]:
+        mod = info.frame.f_globals.get("__name__", "")
+        if not mod.startswith("tracker.") or mod in (__name__, "tracker.ai.claude_client"):
+            continue
+        out.append((mod.rsplit(".", 1)[-1], info.function, info.frame.f_locals))
+    return out
+
+
+def _feature_keys(frames) -> set[str]:
+    """Names this call goes by for AI_DISABLED_FEATURES: the module/function
+    that made it and, when that is inside tracker.ai, the first caller outside
+    tracker.ai (a Celery task or view)."""
+    if not frames:
+        return set()
+    chosen = [frames[0]]
+    if frames[0][0] in _AI_MODULES:
+        outer = next((f for f in frames if f[0] not in _AI_MODULES), None)
+        if outer:
+            chosen.append(outer)
+    keys: set[str] = set()
+    for module, func, _loc in chosen:
+        for k in (module, f"{module}.{func}"):
+            keys.add(k)
+            if k in _FEATURE_ALIASES:
+                keys.add(_FEATURE_ALIASES[k])
+    return keys
+
+
+def _submissions_in_stack(frames) -> list:
+    """Every Submission a caller up the stack is working on."""
+    try:
+        from ..models import Submission
+    except Exception:  # pragma: no cover - models not importable
+        return []
+    found, seen = [], set()
+    for _module, _func, loc in frames:
+        for name, value in list(loc.items()):
+            sub = None
+            if isinstance(value, Submission):
+                sub = value
+            elif name in _SUBMISSION_HOLDERS:
+                cand = getattr(value, "submission", None)
+                if isinstance(cand, Submission):
+                    sub = cand
+            if sub is not None and id(sub) not in seen:
+                seen.add(id(sub))
+                found.append(sub)
+    return found
+
+
+def call_gate() -> str | None:
+    """Reason the AI call being made right now must not go out, or None.
+
+    Enforced inside the client, so it covers every feature without each one
+    having to remember: (1) the per-feature switch, matched against the calling
+    module / function, and (2) the sensitive-case rule for any submission a
+    caller up the stack is working on — so a compliance, discipline, health or
+    medical paper is refused even when the text built from it never mentions
+    its reference number."""
+    frames = _tracker_frames()
+    disabled = disabled_features()
+    if disabled:
+        hit = sorted(_feature_keys(frames) & disabled)
+        if hit:
+            return f"The AI feature '{hit[0]}' is switched off by an administrator."
+    if block_sensitive_enabled():
+        for sub in _submissions_in_stack(frames):
+            reason = sensitive_reason(sub)
+            if reason:
+                return reason
+    return None
 
 
 # ── sensitive cases ─────────────────────────────────────────────────────────

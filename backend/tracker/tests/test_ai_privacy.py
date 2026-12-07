@@ -552,3 +552,112 @@ class FormAnswerMaskingTests(PrivacyTestBase):
         self.assertIn("department_name: Corporate Services Unit", out)
         self.assertEqual(m.leftovers(out), [])
         self.assertEqual(m.unmask(out), text)
+
+
+def _ask(*, submission=None, doc=None):
+    """Stands in for an AI feature: a plain call with no reference number in it."""
+    return claude_client.complete_text_with_error(system="s", user="Plain paper text, no reference here")
+
+
+def _ask_json(*, submission=None):
+    return claude_client.complete_json_with_error(system="s", user="Plain paper text")
+
+
+class CallGateTests(PrivacyTestBase):
+    """The switch and the sensitive-case rule hold for every path into the client."""
+
+    def test_sensitive_case_up_the_stack_blocks_even_without_its_reference_in_the_text(self):
+        sensitive = self.make_submission("PSC-CG-1", routed_unit="compliance")
+        client = self.patched_client()
+        text, err = _ask(submission=sensitive)
+        self.assertIsNone(text)
+        self.assertEqual(err, privacy.SENSITIVE_MESSAGE)
+        self.assertEqual(client.models.calls, [])
+
+    def test_blocks_json_and_chat_paths_too(self):
+        sensitive = self.make_submission("PSC-CG-2", agenda_category="medical_claim")
+        client = self.patched_client()
+        data, err = _ask_json(submission=sensitive)
+        self.assertEqual(err, privacy.SENSITIVE_MESSAGE)
+        _t, err = claude_client.complete_chat_with_error(system="s", messages=[{"role": "user", "content": "hello"}])
+        self.assertEqual(err, privacy.SENSITIVE_MESSAGE)
+        self.assertEqual(client.models.calls, [])
+
+    def test_document_holder_with_a_sensitive_submission_blocks(self):
+        from types import SimpleNamespace
+
+        sensitive = self.make_submission("PSC-CG-3", agenda_category="health_commission")
+        doc = SimpleNamespace(submission=sensitive)
+        client = self.patched_client()
+        _t, err = _ask(doc=doc)
+        self.assertEqual(err, privacy.SENSITIVE_MESSAGE)
+        self.assertEqual(client.models.calls, [])
+
+    def test_ordinary_case_goes_through(self):
+        ordinary = self.make_submission("PSC-CG-4")
+        client = self.patched_client("fine")
+        text, err = _ask(submission=ordinary)
+        self.assertEqual((text, err), ("fine", None))
+        self.assertEqual(len(client.models.calls), 1)
+
+    def test_sensitive_rule_can_be_switched_off(self):
+        sensitive = self.make_submission("PSC-CG-5", routed_unit="compliance")
+        SystemSetting.objects.create(key=privacy.KEY_BLOCK_SENSITIVE, value="false")
+        client = self.patched_client("fine")
+        text, err = _ask(submission=sensitive)
+        self.assertEqual((text, err), ("fine", None))
+
+    def test_blocked_call_is_recorded_with_its_reason(self):
+        from tracker.models import AIOutboundRecord
+
+        sensitive = self.make_submission("PSC-CG-6", routed_unit="compliance")
+        self.patched_client()
+        _ask(submission=sensitive)
+        rec = AIOutboundRecord.objects.latest("id")
+        self.assertEqual(rec.status, "blocked")
+        self.assertIn("kept out of external AI", rec.reason)
+
+    def test_feature_switch_applies_by_module_and_function_name(self):
+        client = self.patched_client('{"ok": true}')
+        SystemSetting.objects.create(key=privacy.KEY_DISABLED_FEATURES, value="test_ai_privacy._ask")
+        text, err = _ask()
+        self.assertIsNone(text)
+        self.assertIn("switched off", err)
+        self.assertEqual(client.models.calls, [])
+        # another feature is unaffected
+        data, err = _ask_json()
+        self.assertEqual((data, err), ({"ok": True}, None))
+        self.assertEqual(len(client.models.calls), 1)
+
+    def test_unrelated_names_in_the_switch_list_block_nothing(self):
+        client = self.patched_client("fine")
+        SystemSetting.objects.create(key=privacy.KEY_DISABLED_FEATURES, value="case_chat, dg_approval_brief")
+        text, err = _ask()
+        self.assertEqual((text, err), ("fine", None))
+
+    def test_registry_slugs_map_to_the_module_that_calls_the_client(self):
+        keys = privacy._feature_keys([("submission_quality_score", "score_submission_from_context", {}),
+                                      ("tasks", "run", {})])
+        self.assertIn("A5_quality_score", keys)
+        keys = privacy._feature_keys([("document_classification", "x", {}), ("tasks", "generate_dg_brief", {})])
+        self.assertIn("A2_document_classification", keys)
+        self.assertIn("dg_approval_brief", keys)  # the outer task counts too
+
+    def test_every_alias_slug_is_a_real_registry_slug(self):
+        from tracker.ai.feature_registry import FEATURE_MODEL_TIER
+
+        for key, slug in privacy._FEATURE_ALIASES.items():
+            self.assertIn(slug, FEATURE_MODEL_TIER, f"{key} -> {slug}")
+
+
+class NoAudioPathTests(TestCase):
+    def test_whisper_client_is_gone(self):
+        import importlib.util
+
+        self.assertIsNone(importlib.util.find_spec("tracker.ai.whisper_client"))
+
+    def test_transcribe_endpoints_are_gone(self):
+        from django.urls import get_resolver
+
+        names = repr(get_resolver().url_patterns)
+        self.assertNotIn("transcribe", names)

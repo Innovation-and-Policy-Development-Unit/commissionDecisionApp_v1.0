@@ -557,8 +557,6 @@ VAPID_SUBJECT = os.getenv('VAPID_SUBJECT', 'mailto:admin@psc.gov.vu').strip()
 # reviewers. Use real model IDs, not the *-latest aliases: Google removed those aliases in
 # Nov 2026 and every AI feature returned 404 until they were replaced.
 GEMINI_API_KEY = os.getenv('GEMINI_API_KEY', '')
-OPENAI_API_KEY = os.getenv('OPENAI_API_KEY', '')
-WHISPER_MODEL = os.getenv('WHISPER_MODEL', 'whisper-1')
 
 # Quarto CLI (Commission Decision Register AI reports)
 QUARTO_BIN = os.getenv('QUARTO_BIN', 'quarto')

@@ -115,7 +115,7 @@ SCDMS digitises:
 - **Commission meetings** — scheduling, types, status.
 - **Agenda** — ordering matters for sittings.
 - **Minutes** — drafting, approval, flying minutes where applicable.
-- **Meeting audio** — transcription pipeline (Whisper + AI cleanup) and minutes drafting support.
+- **Minutes drafting** — AI drafting support from a pasted transcript. There is no audio transcription.
 - **Minute agenda intake** — structured intake of agenda items for meetings.
 - **Decision register** — searchable record of Commission outcomes.
 - **Briefing packs** and secretariat tooling for sitting preparation.

@@ -63,7 +63,6 @@ FEATURE_MODEL_TIER: dict[str, ModelTier] = {
     "submission_executive_brief": "sonnet",
     "dg_approval_brief": "sonnet",
     "minutes_draft": "sonnet",
-    "transcript_refine": "haiku",
     "decision_extract": "haiku",
     # Batch 8 — workflow & documents
     "transition_guidance": "haiku",

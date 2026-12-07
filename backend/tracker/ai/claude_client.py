@@ -186,6 +186,11 @@ def complete_text_with_error(
     if not privacy.ai_master_enabled():
         return None, privacy.DISABLED_MESSAGE
     model = get_model_id(tier)
+    # Per-feature switch and sensitive-case rule, whichever feature is calling.
+    blocked = privacy.call_gate()
+    if blocked:
+        privacy.record_outbound(status="blocked", reason=blocked, model=model)
+        return None, blocked
     masker = privacy.Masker()
     try:
         privacy.check_egress([system, user])
@@ -290,6 +295,11 @@ def complete_json_with_images(
     if not privacy.ai_master_enabled():
         return None, privacy.DISABLED_MESSAGE
     model = get_model_id(tier)
+    # Per-feature switch and sensitive-case rule, whichever feature is calling.
+    blocked = privacy.call_gate()
+    if blocked:
+        privacy.record_outbound(status="blocked", reason=blocked, model=model)
+        return None, blocked
     # Page images can't be masked, so they only go out if an admin allows it.
     if not privacy.images_allowed():
         privacy.record_outbound(status="blocked", reason=privacy.IMAGES_MESSAGE, model=model, images=len(images or []))
@@ -357,6 +367,11 @@ def complete_chat_with_error(
     if not privacy.ai_master_enabled():
         return None, privacy.DISABLED_MESSAGE
     model = get_model_id(tier)
+    # Per-feature switch and sensitive-case rule, whichever feature is calling.
+    blocked = privacy.call_gate()
+    if blocked:
+        privacy.record_outbound(status="blocked", reason=blocked, model=model)
+        return None, blocked
     masker = privacy.Masker()
     try:
         privacy.check_egress([system, *[m.get("content", "") for m in messages]])
