@@ -376,11 +376,16 @@ export default function SubmissionDetail() {
   // (see 0200_org_3_1_required_documents_odu_confirmed.py) — it reuses the
   // PSC 2-1 wizard rather than a separate dedicated form.
   const isDedicatedForm = ['PSC 2-1', 'PSC 2-2', 'ORG-3.1'].includes(submission?.form_type_code)
-  // The executive brief is a triage tool for the OPSC unit that receives the
-  // submission — while still in Draft (being authored by HR/CSU/VIPAM/Compliance),
-  // there's nothing to triage yet; only package validation applies at that point.
+  // The executive brief is a triage tool for the OPSC unit that receives the submission
+  // — and, on a paper OPSC itself authored, the drafter's own sign-off before it is
+  // submitted for review: they generate it, read it and confirm it, because whoever
+  // reviews the paper and the Commission after them read that same brief. A ministry
+  // paper still in Draft has nothing to show: its drafter is never shown the brief at
+  // all (serializers._strip_ai_brief_if_ministry), so only package validation applies.
+  const briefAppliesAtThisStage = submission?.current_stage !== 'draft'
+    || (Boolean(submission?.is_internal) && !submission?.is_test)
   const showSecretariatBrief = user && userIsOpscInternal(user) && user.ai_enabled === true
-    && submission?.current_stage !== 'draft'
+    && briefAppliesAtThisStage
   const canRegenerateBrief = userCanRegenerateAiBrief(user)
   const showDeadlineDrafts = user && DEADLINE_DRAFT_ROLES.includes(user.role) && user.ai_enabled === true
   const showPackageValidation = user && PACKAGE_VALIDATE_ROLES.includes(user.role)

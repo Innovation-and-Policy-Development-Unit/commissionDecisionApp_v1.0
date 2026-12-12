@@ -1,9 +1,13 @@
-"""What stops a ministry paper going to PSC.
+"""What stops a paper being submitted.
 
-HR may only submit once the package is actually complete: every required document
-uploaded, the digitized form filled in, and a package validation run that came back
-clean. The same list drives the API refusal and the disabled Submit button, so the
-button can never disagree with the server about whether a paper may go.
+HR may only submit a ministry paper once the package is actually complete: every
+required document uploaded, the digitized form filled in, and a package validation run
+that came back clean. An OPSC-authored paper carries one more condition — its drafter
+must have generated the AI brief and confirmed it (see brief_review) — because whoever
+reviews the paper, and the Commission after them, read that same brief.
+
+The same list drives the API refusal and the disabled Submit button, so the button can
+never disagree with the server about whether a paper may go.
 
 Validation freshness is checked against a signature of the package rather than
 ``updated_at``: uploading or deleting a document does not touch the submission row,
@@ -21,6 +25,7 @@ FORM_INCOMPLETE = "form_incomplete"
 NOT_VALIDATED = "not_validated"
 VALIDATION_STALE = "validation_stale"
 VALIDATION_FAILED = "validation_failed"
+BRIEF_NOT_CONFIRMED = "brief_not_confirmed"
 
 
 def gate_applies(submission, role) -> bool:
@@ -100,12 +105,27 @@ def critical_gaps(submission) -> list[str]:
     ]
 
 
+def brief_blocker(submission) -> list[dict[str, str]]:
+    """The drafter's AI-brief sign-off, when this paper's submission waits on it."""
+    from .brief_review import AUTHOR, author_draft_stages, author_gate_applies
+    from .brief_review import blocker as brief_review_blocker
+
+    if not author_gate_applies(submission):
+        return []
+    if submission.current_stage not in author_draft_stages():
+        return []
+    message = brief_review_blocker(submission, AUTHOR)
+    return [{"code": BRIEF_NOT_CONFIRMED, "message": message}] if message else []
+
+
 def submit_blockers(submission, role) -> list[dict[str, str]]:
-    """Everything stopping this paper going to PSC, worst first. Empty means ready."""
+    """Everything stopping this paper being submitted, worst first. Empty means ready."""
     from .dynamic_form_validation import digitized_form_gap
 
+    # An OPSC-authored paper is not a ministry package, so the document/validation
+    # gate below does not apply to it — but its drafter's brief sign-off does.
     if not gate_applies(submission, role):
-        return []
+        return brief_blocker(submission)
 
     blockers: list[dict[str, str]] = []
 
@@ -139,4 +159,4 @@ def submit_blockers(submission, role) -> list[dict[str, str]]:
             "message": "Validation found items to fix before this can go to PSC.%s" % detail,
         })
 
-    return blockers
+    return blockers + brief_blocker(submission)
