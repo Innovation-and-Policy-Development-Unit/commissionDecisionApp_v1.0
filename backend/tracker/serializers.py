@@ -946,6 +946,7 @@ class SubmissionDetailSerializer(serializers.ModelSerializer):
     logged_by = serializers.CharField(source="created_by.username", read_only=True)
     ai_brief_can_review = serializers.SerializerMethodField()
     ai_brief_reviewed_by_name = serializers.SerializerMethodField()
+    ai_brief_blocked_by_names = serializers.SerializerMethodField()
     assigned_to_name = serializers.SerializerMethodField()
     allocated_to_label = serializers.SerializerMethodField()
     stage_display_label = serializers.SerializerMethodField()
@@ -1088,6 +1089,16 @@ class SubmissionDetailSerializer(serializers.ModelSerializer):
     def get_ai_brief_reviewed_by_name(self, obj):
         user = obj.ai_brief_reviewed_by
         return (user.get_full_name() or user.username) if user else ""
+
+    def get_ai_brief_blocked_by_names(self, obj):
+        """True when the brief failed because masking could not hide a name.
+
+        The one brief failure the screen can offer to fix, rather than only
+        report — see the ai-brief-blockers action.
+        """
+        from .ai.privacy import is_unmasked_name_refusal
+
+        return bool(obj.ai_brief_processed) and is_unmasked_name_refusal(obj.ai_brief_summary)
 
     def get_assigned_to_name(self, obj):
         return obj.assigned_to.get_full_name() or obj.assigned_to.username if obj.assigned_to else None
@@ -1238,6 +1249,7 @@ class SubmissionDetailSerializer(serializers.ModelSerializer):
             "ai_brief_edited",
             "ai_brief_can_review",
             "ai_brief_reviewed_by_name",
+            "ai_brief_blocked_by_names",
             "ai_quality_score",
             "ai_quality_explanation",
             "ai_quality_dimensions",

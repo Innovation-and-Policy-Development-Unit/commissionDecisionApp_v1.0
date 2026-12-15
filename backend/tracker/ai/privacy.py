@@ -205,6 +205,58 @@ def gate(slug: str, submission=None) -> str | None:
     return sensitive_reason(submission)
 
 
+# ── Cache invalidation across processes ─────────────────────────────────────
+# The masking caches below are plain dicts, so each process has its own. The
+# brief that trips the unmasked-name refusal is generated in the Celery worker,
+# while the administrator who adds the name to 'Names to mask' is in the web
+# process: clearing the web process's dict left the worker masking from a copy
+# up to ten minutes old, so adding a name and pressing Regenerate still failed,
+# and looked as if nothing had been saved. Every process therefore stamps its
+# caches with a version number kept in the shared cache (Redis) and drops them
+# when it changes. The version itself is re-read at most every few seconds, so
+# this does not put a round trip on the path of every masked call.
+_CACHE_VERSION_KEY = "scdms:ai-privacy:v"
+_VERSION_TTL = 5.0
+_VERSION_CACHE: dict = {"at": 0.0, "ver": 0}
+
+
+def _shared_version() -> int:
+    """Current invalidation stamp, re-read at most every ``_VERSION_TTL`` seconds."""
+    now = time.monotonic()
+    if now - _VERSION_CACHE["at"] < _VERSION_TTL:
+        return _VERSION_CACHE["ver"]
+    ver = _VERSION_CACHE["ver"]
+    try:
+        from django.core.cache import cache
+
+        ver = int(cache.get(_CACHE_VERSION_KEY) or 0)
+    except Exception:
+        # No shared cache (or a dummy one): fall back to the per-process TTLs.
+        logger.debug("AI_PRIVACY | no shared cache for the masking version", exc_info=True)
+    _VERSION_CACHE.update(at=now, ver=ver)
+    return ver
+
+
+def bump_caches() -> None:
+    """Drop every process's masking caches — call after changing what is masked.
+
+    Raises nothing: a failure here must never stop an administrator saving a
+    setting, it only means the change is picked up on the usual TTL instead.
+    """
+    try:
+        from django.core.cache import cache
+
+        try:
+            cache.incr(_CACHE_VERSION_KEY)
+        except ValueError:
+            # incr() needs the key to exist; timeout None so it is not evicted.
+            cache.set(_CACHE_VERSION_KEY, 1, None)
+    except Exception:
+        logger.exception("AI_PRIVACY | could not publish a masking cache bump")
+    _VERSION_CACHE.update(at=0.0, ver=_VERSION_CACHE["ver"])
+    clear_caches()
+
+
 _REF_CACHE: dict = {"at": 0.0, "regex": None}
 _REF_TTL = 60.0
 
@@ -363,9 +415,9 @@ yes youth
 mr mrs ms miss mme mlle dr fr rev reverend elder father sister monsieur madame
 """.split())
 
-_NAMES_CACHE: dict = {"at": 0.0, "regex": None}
+_NAMES_CACHE: dict = {"at": 0.0, "regex": None, "ver": -1}
 _NAMES_TTL = 300.0
-_VOCAB_CACHE: dict = {"at": 0.0, "words": None}
+_VOCAB_CACHE: dict = {"at": 0.0, "words": None, "ver": -1}
 _VOCAB_TTL = 600.0
 
 # Layer 1 sources: (app_label.Model, fields holding a person's name).
@@ -461,21 +513,27 @@ def _known_name_strings() -> set[str]:
 
 def _names_regex():
     now = time.monotonic()
-    if now - _NAMES_CACHE["at"] < _NAMES_TTL:
+    ver = _shared_version()
+    if _NAMES_CACHE["ver"] == ver and now - _NAMES_CACHE["at"] < _NAMES_TTL:
         return _NAMES_CACHE["regex"]
     names = _known_name_strings()
     regex = None
     if names:
         alt = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
         regex = re.compile(rf"(?<![\w])(?:{alt})(?![\w])", re.IGNORECASE)
-    _NAMES_CACHE.update(at=now, regex=regex)
+    _NAMES_CACHE.update(at=now, regex=regex, ver=ver)
     return regex
 
 
 def _vocabulary() -> set[str]:
     """Lower-case words that are not names: built-ins, UI text and organisation names."""
     now = time.monotonic()
-    if _VOCAB_CACHE["words"] is not None and now - _VOCAB_CACHE["at"] < _VOCAB_TTL:
+    ver = _shared_version()
+    if (
+        _VOCAB_CACHE["words"] is not None
+        and _VOCAB_CACHE["ver"] == ver
+        and now - _VOCAB_CACHE["at"] < _VOCAB_TTL
+    ):
         return _VOCAB_CACHE["words"]
     words = set(_COMMON_WORDS) | set(_STOPWORDS)
     try:
@@ -501,27 +559,59 @@ def _vocabulary() -> set[str]:
     for name in extra_names():
         for part in name.split():
             words.discard(part.lower())
-    _VOCAB_CACHE.update(at=now, words=words)
+    _VOCAB_CACHE.update(at=now, words=words, ver=ver)
     return words
 
 
 def clear_caches() -> None:
+    """Drop this process's caches. Use ``bump_caches`` to reach every process."""
     _REF_CACHE.update(at=0.0, regex=None)
-    _NAMES_CACHE.update(at=0.0, regex=None)
-    _VOCAB_CACHE.update(at=0.0, words=None)
+    _NAMES_CACHE.update(at=0.0, regex=None, ver=-1)
+    _VOCAB_CACHE.update(at=0.0, words=None, ver=-1)
+    _VERSION_CACHE.update(at=0.0)
 
 
 def block_unmasked_enabled() -> bool:
     return _flag(KEY_BLOCK_UNMASKED, True)
 
 
+# The phrase that identifies this refusal wherever it ends up stored — the brief
+# writes its failure into ai_brief_summary as prose, and the paper's own screen
+# needs to know that this particular failure is the one it can offer to fix.
+UNMASKED_MARKER = "what look like people's names that SCDMS could not hide"
+
 UNMASKED_MESSAGE = (
-    "Not sent to the AI service: this text contains what look like people's names "
-    "that SCDMS could not hide ({examples}). An administrator can add them to "
-    "'Names to mask' under System configuration → AI Features; or remove them and try again."
+    "Not sent to the AI service: this text contains " + UNMASKED_MARKER + " ({examples}). "
+    "An administrator can add them to 'Names to mask' under System configuration → "
+    "AI Features; or remove them and try again."
 )
 
+
+def is_unmasked_name_refusal(text: str | None) -> bool:
+    """True if this failure text is the unmasked-name refusal."""
+    return bool(text) and UNMASKED_MARKER in text
+
 _CAP_RUN_RE = re.compile(rf"(?<![\w\[])({_NAME_WORD}(?:[ \t]+{_NAME_WORD})+)")
+
+
+# Two or more spaces mean separate fields on a flattened form, not one phrase:
+# document text arrives with labels and values run together, which is how
+# "Norry Esau  Position Title Senior Gambling Officer  Post Number" came back as
+# a single candidate name. The run is still judged as a whole first, so nothing
+# stops being blocked — the split only reports it in the units an administrator
+# can act on.
+_FIELD_GAP_RE = re.compile(r"[ \t]{2,}")
+
+
+def _is_possible_name(phrase: str, vocab: set[str], lower_in_text: set[str]) -> bool:
+    unknown = [
+        w for w in phrase.split()
+        if len(w) >= 3
+        and w.lower().strip("'’") not in vocab
+        and w.lower() not in lower_in_text
+        and not all(part.lower() in vocab for part in w.split("-"))
+    ]
+    return len(unknown) >= 2
 
 
 def possible_names(text: str) -> list[str]:
@@ -533,17 +623,56 @@ def possible_names(text: str) -> list[str]:
     lower_in_text = {w for w in re.findall(r"\b[a-z][a-z'’]+\b", text)}
     found: list[str] = []
     for m in _CAP_RUN_RE.finditer(text):
-        words = m.group(1).split()
-        unknown = [
-            w for w in words
-            if len(w) >= 3
-            and w.lower().strip("'’") not in vocab
-            and w.lower() not in lower_in_text
-            and not all(part.lower() in vocab for part in w.split("-"))
+        run = m.group(1)
+        if not _is_possible_name(run, vocab, lower_in_text):
+            continue
+        # Prefer the individual fields; fall back to the whole run when the
+        # evidence only holds across them, so a name can never slip through.
+        parts = [
+            seg for seg in (p.strip() for p in _FIELD_GAP_RE.split(run))
+            if seg and _is_possible_name(seg, vocab, lower_in_text)
         ]
-        if len(unknown) >= 2:
-            found.append(m.group(1))
+        for name in (parts or [run]):
+            if name not in found:
+                found.append(name)
+    # Exact duplicates only. Dropping a candidate because a shorter one is
+    # contained in it looks tidier and quietly loses a name: masking "Norry Esau"
+    # leaves "Norry Esau Kalsakau" with one capitalised word, too few to be
+    # flagged again, so the surname would go out unmasked.
     return found
+
+
+def add_extra_names(names: Iterable[str]) -> list[str]:
+    """Add names to the administrator's 'Names to mask' list; return those added.
+
+    Read-modify-write on the one setting rather than a blind overwrite, so two
+    administrators adding a name at the same moment do not wipe each other's.
+    Bumps the masking caches, so the next call in any process — the Celery
+    worker that generates the brief included — masks with the new list.
+    """
+    from django.db import transaction
+
+    from ..models import SystemSetting
+
+    cleaned: list[str] = []
+    for raw in names:
+        name = re.sub(r"\s+", " ", str(raw or "")).strip(" \t,.;:")
+        if name and name not in cleaned:
+            cleaned.append(name)
+    if not cleaned:
+        return []
+
+    with transaction.atomic():
+        setting, _ = SystemSetting.objects.select_for_update().get_or_create(key=KEY_EXTRA_NAMES)
+        existing = [n.strip() for n in re.split(r"[\n,;]+", setting.value or "") if n.strip()]
+        known = {n.lower() for n in existing}
+        added = [n for n in cleaned if n.lower() not in known]
+        if added:
+            setting.value = "\n".join(existing + added)
+            setting.save()
+    if added:
+        bump_caches()
+    return added
 
 
 class Masker:
@@ -712,6 +841,22 @@ def record_outbound(*, status: str, system: str = "", user: str = "", reason: st
         )
     except Exception:
         logger.exception("AI_PRIVACY | could not record an outbound request")
+
+
+def blocked_name_candidates(*texts: str) -> list[str]:
+    """Possible names that would still be readable after masking these texts.
+
+    What ``Masker.mask_all`` refuses on, returned as a list instead of a
+    sentence, so the officer looking at a refused brief can be shown the
+    candidates and an administrator can act on them one by one.
+    """
+    masker = Masker(enabled=True)
+    found: list[str] = []
+    for text in texts:
+        for name in possible_names(masker.mask(text or "")):
+            if name not in found:
+                found.append(name)
+    return found
 
 
 def preview(text: str) -> dict:
