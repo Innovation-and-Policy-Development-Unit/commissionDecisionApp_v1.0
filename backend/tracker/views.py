@@ -84,6 +84,7 @@ from .opsc_access import (
     COMMISSION_TASK_MANAGER_ROLES,
     COMMISSION_TASK_STAFF_ROLES,
     MANAGER_ROLE_TO_ROUTED_UNIT,
+    MINISTRY_SIDE_ROLES,
     OPSC_UNIT_MANAGER_ROLES,
     PRINCIPAL_ROLE_TO_ROUTED_UNIT,
     manager_allowed_staff_roles,
@@ -6057,14 +6058,18 @@ class MinistryViewSet(CachedReferenceViewSetMixin, viewsets.ModelViewSet):
             return qs
 
         profile = _profile(user)
-        # PSC staff see everything. Ministry/Dept staff see only their own.
-        psc_roles = {
-            Role.PSC_ADMIN, Role.PSC_OFFICER, Role.PSC_SECRETARY, Role.DEPUTY_SECRETARY,
-            Role.PSC_MANAGER, Role.CHAIRPERSON, Role.PSC_COMMISSIONER,
-            Role.SENIOR_ADMIN_OFFICER, Role.PRINCIPAL_OFFICER, Role.SENIOR_OFFICER,
-            Role.VIPAM_MANAGER, Role.HR_UNIT_MANAGER, Role.ODU_MANAGER, Role.COMPLIANCE_MANAGER
-        }
-        if profile.role not in psc_roles:
+        # OPSC/Commission-side staff see every ministry — this is the reference list
+        # they pick from when acting on a ministry's behalf (CSU and the Receptionist
+        # lodge signed paper packages for any ministry; unit staff work papers from
+        # all of them). Ministry-side accounts still see only their own ministry.
+        #
+        # This was a hand-kept allowlist of "PSC roles" that drifted as roles were
+        # added: csu_manager, csu_senior, ipdu_manager, secretary_opsc and the whole
+        # unit principal/senior tier were missing, so Manager CSU was offered only
+        # her own profile ministry (Ministry of the Prime Minister) when lodging a
+        # signed paper for another ministry. Keyed off MINISTRY_SIDE_ROLES instead —
+        # the same split opsc_access.is_opsc_internal() uses everywhere else.
+        if profile.role in MINISTRY_SIDE_ROLES:
             if profile.ministry_id:
                 return qs.filter(id=profile.ministry_id)
             return qs.none()
@@ -6116,13 +6121,9 @@ class DepartmentViewSet(CachedReferenceViewSetMixin, viewsets.ModelViewSet):
             pass # keep qs
         else:
             profile = _profile(user)
-            psc_roles = {
-                Role.PSC_ADMIN, Role.PSC_OFFICER, Role.PSC_SECRETARY, Role.DEPUTY_SECRETARY,
-                Role.PSC_MANAGER, Role.CHAIRPERSON, Role.PSC_COMMISSIONER,
-                Role.SENIOR_ADMIN_OFFICER, Role.PRINCIPAL_OFFICER, Role.SENIOR_OFFICER,
-                Role.VIPAM_MANAGER, Role.HR_UNIT_MANAGER, Role.ODU_MANAGER, Role.COMPLIANCE_MANAGER
-            }
-            if profile.role not in psc_roles:
+            # Same split as MinistryViewSet above: OPSC-side staff see every
+            # ministry's departments, ministry-side accounts only their own.
+            if profile.role in MINISTRY_SIDE_ROLES:
                 if profile.ministry_id:
                     qs = qs.filter(ministry_id=profile.ministry_id)
                 else:
@@ -6189,14 +6190,10 @@ class UnitViewSet(CachedReferenceViewSetMixin, viewsets.ModelViewSet):
         )
         if not (user.is_superuser or user.is_staff):
             profile = _profile(user)
-            psc_roles = {
-                Role.PSC_ADMIN, Role.PSC_OFFICER, Role.PSC_SECRETARY, Role.DEPUTY_SECRETARY,
-                Role.PSC_MANAGER, Role.CHAIRPERSON, Role.PSC_COMMISSIONER,
-                Role.SENIOR_ADMIN_OFFICER, Role.PRINCIPAL_OFFICER, Role.SENIOR_OFFICER,
-                Role.VIPAM_MANAGER, Role.HR_UNIT_MANAGER, Role.ODU_MANAGER, Role.COMPLIANCE_MANAGER,
-                Role.CSU_MANAGER,
-            }
-            if profile.role not in psc_roles:
+            # Same split as MinistryViewSet above. CSU_MANAGER had already been
+            # patched into this allowlist on its own, which is what made the
+            # omission in the other two viewsets look deliberate.
+            if profile.role in MINISTRY_SIDE_ROLES:
                 if profile.ministry_id:
                     qs = qs.filter(department__ministry_id=profile.ministry_id)
                 else:
@@ -10648,8 +10645,8 @@ class MeetingViewSet(viewsets.ModelViewSet):
 
     @action(detail=True, methods=["get"], url_path="agenda-document")
     def agenda_document(self, request, pk=None):
-        """The agenda as one structured document (title lines, numbered rows, headings, Matters Arising,
-        signatory). The Agenda page renders its layout from this, and the PDF is built from the same data."""
+        """The agenda as one structured document (title lines, numbered rows, headings, Matters
+        Arising). The Agenda page renders its layout from this, and the PDF is built from the same data."""
         from .agenda_document import build_agenda_document
         from .opsc_access import agenda_content_visible_to
 
