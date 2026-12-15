@@ -151,7 +151,9 @@ def send_smtp_message(
     msg["To"] = ", ".join(recipients)
     msg.set_content(body)
 
-    timeout = 30
+    from django.conf import settings as django_settings
+
+    timeout = getattr(django_settings, "EMAIL_TIMEOUT", None) or 30
     if cfg["use_ssl"]:
         server = smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=timeout)
     else:

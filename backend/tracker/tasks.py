@@ -263,6 +263,48 @@ def queue_login_otp_email(user_id, otp_id, code, to_email, minutes) -> bool:
         return send_login_otp_email_task(user_id, otp_id, code, to_email, minutes)
 
 
+# A transient network failure must not cost someone their only way back into
+# SCDMS. These tasks used to be one-shot: the send either worked or the email
+# was gone, while the requester was told a link had been sent either way. On
+# 15 Dec 2026 both of one user's reset emails were lost inside half an hour —
+# one to a DNS failure, one to a connection timeout — on a host that drops
+# outbound connections now and again. The reset tokens live an hour, so there is
+# room to keep trying well inside the link's own lifetime.
+RESET_EMAIL_BACKOFF = (30, 120, 300, 600)  # four more tries over ~17 minutes
+RESET_EMAIL_MAX_RETRIES = len(RESET_EMAIL_BACKOFF)
+
+
+def _should_retry_reset_email(task) -> bool:
+    """Whether a failed send is worth queueing again.
+
+    Not when it is being run inline because the broker is down — there is no
+    queue to retry on, and the exception would reach the requester, who must see
+    the same reply whether or not the address is registered.
+    """
+    request = getattr(task, "request", None)
+    if request is None or getattr(request, "called_directly", True):
+        return False
+    return (request.retries or 0) < RESET_EMAIL_MAX_RETRIES
+
+
+def _retry_or_audit_reset_email(task, resource_type, user, noun, sent):
+    """Queue another attempt, or record the outcome once there is one.
+
+    The audit entry is written once, for the attempt that settles it, rather
+    than once per try — otherwise a single request reads as five failures.
+    """
+    if not sent and _should_retry_reset_email(task):
+        attempt = task.request.retries or 0
+        countdown = RESET_EMAIL_BACKOFF[min(attempt, len(RESET_EMAIL_BACKOFF) - 1)]
+        app_log.warning(
+            "%s_RETRY | user=%s | attempt %s/%s | retrying in %ss",
+            noun.upper().replace(" ", "_"), user.username, attempt + 1,
+            RESET_EMAIL_MAX_RETRIES, countdown,
+        )
+        raise task.retry(countdown=countdown)
+    _audit_reset_email(resource_type, user, noun, sent)
+
+
 def _audit_reset_email(resource_type, user, noun, sent):
     from .audit import log_action
     from .models import AuditLog
@@ -278,8 +320,8 @@ def _audit_reset_email(resource_type, user, noun, sent):
     )
 
 
-@shared_task
-def send_password_reset_email_task(token_id, base_url, to_email):
+@shared_task(bind=True, max_retries=RESET_EMAIL_MAX_RETRIES)
+def send_password_reset_email_task(self, token_id, base_url, to_email):
     from .email_notify import send_password_reset_email
     from .models import PasswordResetToken
 
@@ -291,7 +333,7 @@ def send_password_reset_email_task(token_id, base_url, to_email):
         reset_url=f"{base_url}/auth/reset-password/confirm?token={token.token}",
         to_email=to_email,
     )
-    _audit_reset_email("PasswordResetEmail", token.user, "Password reset", sent)
+    _retry_or_audit_reset_email(self, "PasswordResetEmail", token.user, "Password reset", sent)
     return sent
 
 
@@ -303,8 +345,8 @@ def queue_password_reset_email(token_id, base_url, to_email):
         send_password_reset_email_task(token_id, base_url, to_email)
 
 
-@shared_task
-def send_pin_reset_email_task(token_id, base_url, to_email):
+@shared_task(bind=True, max_retries=RESET_EMAIL_MAX_RETRIES)
+def send_pin_reset_email_task(self, token_id, base_url, to_email):
     from .email_notify import send_pin_reset_email
     from .models import PinResetToken
 
@@ -316,7 +358,7 @@ def send_pin_reset_email_task(token_id, base_url, to_email):
         reset_url=f"{base_url}/auth/forgot-pin/confirm?token={token.token}",
         to_email=to_email,
     )
-    _audit_reset_email("PinResetEmail", token.user, "Session PIN reset", sent)
+    _retry_or_audit_reset_email(self, "PinResetEmail", token.user, "Session PIN reset", sent)
     return sent
 
 
