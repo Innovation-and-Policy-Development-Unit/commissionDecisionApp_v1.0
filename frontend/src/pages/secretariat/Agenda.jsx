@@ -908,14 +908,6 @@ export default function Agenda() {
               )
             })}
 
-            {agendaDoc?.signatory?.name && (
-              <div className="px-4 py-6 text-sm leading-snug border-t border-slate-100 dark:border-slate-700 text-slate-600 dark:text-slate-300 print:border-black print:text-black">
-                <div>{agendaDoc.signatory.name}</div>
-                <div>{agendaDoc.signatory.title}</div>
-                <div>{agendaDoc.signatory.office}</div>
-              </div>
-            )}
-
             {/* Empty state */}
             {totalItems === 0 && (
               <div className="flex flex-col items-center justify-center py-16 text-slate-400 print:hidden">
