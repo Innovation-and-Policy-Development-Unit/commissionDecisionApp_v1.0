@@ -1346,6 +1346,23 @@ class SubmissionPagination(PageNumberPagination):
     max_page_size = 500
 
 
+def _lodgement_backlog_reason(submission) -> str:
+    """Why a just-lodged signed paper did not land on an agenda.
+
+    Three different situations used to reach the officer as one message ("no
+    upcoming sitting was available"), two of them untrue. Each needs a different
+    response from them, so each gets its own name.
+    """
+    from .agenda_carryover import compute_scheduled_meeting
+
+    meeting = compute_scheduled_meeting(submission)
+    if not meeting:
+        return "no_sitting"
+    if meeting.max_items and AgendaItem.objects.filter(meeting=meeting).count() >= meeting.max_items:
+        return "sitting_full"
+    return "not_placed"
+
+
 class SubmissionViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated, HasProfilePermission]
     pagination_class = SubmissionPagination
@@ -2064,7 +2081,9 @@ class SubmissionViewSet(viewsets.ModelViewSet):
                 new_stage=WorkflowStage.FORWARDED_TO_COMMISSION,
                 remarks=(
                     f"Signed paper package scanned and lodged; signed by the Secretary "
-                    f"on {signed_on:%d %b %Y}."
+                    f"on {signed_on:%d %b %Y}. Placed on the next sitting regardless of "
+                    f"its submission cutoff: the package was assessed and signed on paper "
+                    f"before it reached SCDMS."
                     + (f" {notes}" if notes else "")
                 ),
             )
@@ -2100,6 +2119,10 @@ class SubmissionViewSet(viewsets.ModelViewSet):
                 "is_test": submission.is_test,
                 "placed_on_agenda": bool(placement),
                 "meeting": placement.meeting.reference_number if placement else None,
+                "meeting_date": placement.meeting.date.isoformat() if placement else None,
+                # Why it is not on an agenda, so the officer is told the real
+                # reason instead of a single catch-all "no sitting available".
+                "not_placed_reason": None if (placement or is_test) else _lodgement_backlog_reason(submission),
             },
             status=status.HTTP_201_CREATED,
         )
@@ -4328,11 +4351,23 @@ class SubmissionViewSet(viewsets.ModelViewSet):
         if AgendaItem.objects.filter(submission=submission).exists():
             return
 
-        from .agenda_carryover import compute_scheduled_meeting
+        from .agenda_carryover import compute_scheduled_meeting, respects_cutoff
 
         meeting = compute_scheduled_meeting(submission)
         if not meeting:
             return
+
+        # A cutoff-exempt paper (a lodged signed package) can arrive after the
+        # sitting's deadline, when the agenda is already all but full, so it is
+        # the one path where auto-placement can overfill a sitting. admit_reserve
+        # — the Chairman's own late-admission route — refuses to go past
+        # max_items for exactly this reason; honour the same limit here and leave
+        # the paper for the Secretary to place rather than overloading the day.
+        # Submissions that came up through the stages are unaffected: the cutoff
+        # has always kept them out of this situation.
+        if not respects_cutoff(submission) and meeting.max_items:
+            if AgendaItem.objects.filter(meeting=meeting).count() >= meeting.max_items:
+                return
 
         category = "other"
         if submission.agenda_category and submission.agenda_category != "other":
