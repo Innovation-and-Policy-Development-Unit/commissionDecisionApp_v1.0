@@ -460,6 +460,13 @@ EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', os.getenv('SMTP_USER', ''))
 EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', os.getenv('SMTP_PASSWORD', ''))
 EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', os.getenv('SMTP_TLS', 'false')).lower() in ('1', 'true', 'yes')
 EMAIL_USE_SSL = os.getenv('EMAIL_USE_SSL', os.getenv('SMTP_SSL', 'false')).lower() in ('1', 'true', 'yes')
+# Seconds to wait for the relay. Unset, Python falls back to the OS default,
+# which for a blackholed address means no limit worth the name: on 15 Dec 2026 a
+# password-reset send sat in connect() for seventeen minutes, holding a Celery
+# worker, before it gave up. This host loses outbound connections now and again
+# (no IPv6 default route while DNS can still answer with AAAA), so a send has to
+# fail quickly enough to be worth retrying.
+EMAIL_TIMEOUT = int(os.getenv('EMAIL_TIMEOUT', '20'))
 
 # When True, the login flow requires a second factor (OTP)
 TWO_FACTOR_REQUIRED = os.getenv('TWO_FACTOR_REQUIRED', 'false').lower() in ('1', 'true', 'yes')
