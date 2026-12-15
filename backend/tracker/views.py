@@ -3452,6 +3452,86 @@ class SubmissionViewSet(viewsets.ModelViewSet):
         queue_submission_brief(submission.id, force=True, sync_fallback=False)
         return Response(SubmissionDetailSerializer(submission).data)
 
+    @action(detail=True, methods=["get", "post"], url_path="ai-brief-blockers")
+    def ai_brief_blockers(self, request, pk=None):
+        """The names standing between this paper and its AI brief — and the one
+        action that clears them.
+
+        When masking cannot hide something that looks like a person's name, the
+        brief is refused and the message names the candidates, then sends an
+        administrator off to System configuration → AI Features to retype them by
+        hand. GET returns them as data; POST adds the chosen ones to 'Names to
+        mask' and re-queues the brief.
+
+        The candidates are worked out from the paper on each call rather than
+        stored, so after one is added the next GET shows only what is still in the
+        way. The caller chooses which to add: a candidate is often a name welded to
+        the form labels around it, and masking that whole phrase would both mangle
+        the brief and, because every word of a listed name is dropped from the
+        ordinary-word vocabulary, make the detector fire on far more papers.
+        """
+        from rest_framework.exceptions import ValidationError
+
+        from .ai import privacy
+        from .audit import log_action as _log
+        from .models import AuditLog as _AL
+        from .rbac import rbac_user_can_manage_roles
+        from .tasks import (
+            SUBMISSION_BRIEF_INSTRUCTION, build_submission_brief_context, queue_submission_brief,
+        )
+
+        submission = self.get_object()
+        may_add = rbac_user_can_manage_roles(request.user)
+
+        def _state(added=None, regenerating=False):
+            context = build_submission_brief_context(submission)
+            candidates = privacy.blocked_name_candidates(
+                SUBMISSION_BRIEF_INSTRUCTION, f"Submission context:\n\n{context}",
+            )
+            return {
+                "candidates": candidates,
+                "blocked": bool(candidates) and privacy.block_unmasked_enabled(),
+                # The mask list is itself a list of people; only an administrator
+                # who may edit it gets to read it back.
+                "already_masked": privacy.extra_names() if may_add else [],
+                "can_add_names": may_add,
+                "added": added or [],
+                "regenerating": regenerating,
+            }
+
+        if request.method == "GET":
+            return Response(_state())
+
+        if not may_add:
+            raise PermissionDenied(
+                "Only an administrator can add names to the AI mask list. "
+                "Ask one to open this paper and add them."
+            )
+
+        names = request.data.get("names")
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise ValidationError({"names": "Send the names to mask as a list of strings."})
+        if not names:
+            raise ValidationError({"names": "Choose at least one name to mask."})
+
+        added = privacy.add_extra_names(names)
+        invalidate_ref_groups("settings")
+        _log(request, _AL.Action.SETTINGS, resource_type="SystemSetting",
+             resource_label=privacy.KEY_EXTRA_NAMES,
+             description=(
+                 f"{len(added)} name(s) added to the AI mask list from "
+                 f"{submission.reference_number}"
+             ))
+
+        state = _state(added=added)
+        if not state["blocked"]:
+            submission.ai_brief_processed = False
+            submission.ai_brief_summary = ""
+            submission.save(update_fields=["ai_brief_processed", "ai_brief_summary", "updated_at"])
+            queue_submission_brief(submission.id, force=True, sync_fallback=False)
+            state["regenerating"] = True
+        return Response(state)
+
     @action(detail=True, methods=["post"], url_path="review-brief")
     def review_brief(self, request, pk=None):
         """The responsible unit confirms (and may correct) the AI brief.
@@ -11334,6 +11414,14 @@ class APIKeyViewSet(viewsets.ModelViewSet):
         serializer.save(key=raw_key)
 
 
+# Settings that change what the AI masking layer hides or blocks on. Saving one
+# has to reach every process, not just the one that served the request.
+_AI_MASKING_SETTING_KEYS = frozenset({
+    "AI_EXTRA_NAMES", "AI_BLOCK_UNMASKED_NAMES", "AI_MASK_PERSONAL_DATA",
+    "AI_BLOCK_SENSITIVE_CASES",
+})
+
+
 class SystemSettingViewSet(CachedReferenceViewSetMixin, viewsets.ModelViewSet):
     """CRUD for system settings — staff / superuser / PSC Admin."""
     cache_namespace = "settings"
@@ -11398,6 +11486,14 @@ class SystemSettingViewSet(CachedReferenceViewSetMixin, viewsets.ModelViewSet):
         self._invalidate_reference_cache()
         if any(str(k).startswith("PASSWORD_") for k in settings_dict) or "TWO_FACTOR_REQUIRED" in settings_dict:
             invalidate_password_policy_cache()
+        # What gets masked has just changed, and the masking caches are per
+        # process: without this the Celery worker that generates the briefs kept
+        # masking from its own copy for up to ten minutes, so adding a name and
+        # pressing Regenerate failed again and looked as if nothing was saved.
+        if settings_dict.keys() & _AI_MASKING_SETTING_KEYS:
+            from .ai import privacy
+
+            privacy.bump_caches()
 
         return Response(updated)
 

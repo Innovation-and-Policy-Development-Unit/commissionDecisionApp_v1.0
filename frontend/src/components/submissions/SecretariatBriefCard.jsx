@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Sparkles, RefreshCw, AlertCircle, CheckCircle2, Pencil } from 'lucide-react'
 import AiProcessingIndicator from '../shared/AiProcessingIndicator'
+import BriefMaskBlockers from './BriefMaskBlockers'
 import api from '../../api/client'
 import { isTabVisible } from '../../hooks/useVisibilityAwareInterval'
 import { useToast } from '../../context/ToastContext'
@@ -99,6 +100,13 @@ export default function SecretariatBriefCard({ submission, submissionId, onUpdat
 
   const isLoading = !submission?.ai_brief_processed && !pollTimedOut
   const showBrief = submission?.ai_brief_processed && submission?.ai_brief_summary
+  // The one brief failure the screen can offer to fix rather than only report.
+  const blockedByNames = submission?.ai_brief_blocked_by_names === true
+
+  // The names have just been masked and the brief re-queued: clear the stale
+  // failure so the card goes back to its loading state and the poller restarts.
+  const handleRegenerating = () =>
+    onUpdated?.({ ...submission, ai_brief_processed: false, ai_brief_summary: '' })
   const showError =
     pollTimedOut ||
     (submission?.ai_brief_processed && !submission?.ai_brief_summary)
@@ -165,6 +173,14 @@ export default function SecretariatBriefCard({ submission, submissionId, onUpdat
           className="w-full text-sm leading-relaxed rounded-xl px-4 py-3 border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900"
           aria-label="AI brief text"
         />
+      ) : showBrief && blockedByNames ? (
+        <div className="text-sm text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl px-4 py-3">
+          <div className="flex items-start gap-2">
+            <AlertCircle size={16} className="shrink-0 mt-0.5" />
+            <p>{submission.ai_brief_summary}</p>
+          </div>
+          <BriefMaskBlockers submissionId={submissionId} onRegenerating={handleRegenerating} />
+        </div>
       ) : showBrief ? (
         <div className="text-sm text-slate-700 dark:text-slate-300 whitespace-pre-wrap leading-relaxed bg-white/60 dark:bg-slate-800/40 rounded-xl px-4 py-3 border border-indigo-100 dark:border-indigo-900/50">
           {submission.ai_brief_summary}
@@ -180,7 +196,7 @@ export default function SecretariatBriefCard({ submission, submissionId, onUpdat
         </div>
       ) : null}
 
-      {showBrief && (
+      {showBrief && !blockedByNames && (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           {reviewedAt ? (
             <p className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-300">
