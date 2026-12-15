@@ -76,3 +76,6 @@ uploads/
 
 # Development VPS secrets
 .env.dev
+
+# Vendored build inputs: large release tarballs fetched by scripts/fetch-quarto.sh.
+backend/vendor/*.tar.gz
