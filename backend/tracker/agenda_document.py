@@ -21,7 +21,7 @@ import re
 import threading
 from datetime import date
 
-from .models import AgendaItem, AgendaSection, AgendaStatus, Meeting, Role
+from .models import AgendaItem, AgendaSection, AgendaStatus, Meeting
 
 SPECIAL_CATEGORIES = ("preliminaries", "matters_arising")
 FIRST_ITEM_NO = 4
@@ -184,21 +184,6 @@ def derive_matters_arising(item) -> tuple[str, str]:
 
 # ── the document ────────────────────────────────────────────────────────────
 
-def _signatory() -> dict:
-    from django.contrib.auth import get_user_model
-
-    from .models import SystemSetting
-
-    name = (SystemSetting.objects.filter(key="AGENDA_SIGNATORY_NAME").values_list("value", flat=True).first() or "").strip()
-    title = (SystemSetting.objects.filter(key="AGENDA_SIGNATORY_TITLE").values_list("value", flat=True).first() or "").strip()
-    if not name:
-        u = get_user_model().objects.filter(is_active=True, psc_profile__role=Role.CSU_MANAGER).order_by("id").first()
-        if u:
-            name = (u.get_full_name() or u.username).strip()
-            title = title or "Manager CSU"
-    return {"name": name, "title": title, "office": "Office of the Public Service Commission"} if name else {}
-
-
 def build_agenda_document(meeting) -> dict:
     ensure_agenda_numbers(meeting)
     prev = Meeting.objects.filter(date__lt=meeting.date).exclude(pk=meeting.pk).order_by("-date", "-id").first()
@@ -238,7 +223,6 @@ def build_agenda_document(meeting) -> dict:
         "agenda_status": meeting.agenda_status,
         "title_lines": title_lines(meeting),
         "rows": rows,
-        "signatory": _signatory(),
     }
 
 
@@ -268,10 +252,6 @@ def render_agenda_html(doc: dict) -> str:
             out.append(f"<tr><td class='b matter'>{e(r['text'])}</td></tr>")
         elif k == "heading":
             out.append(f"<tr><td class='b head'>{e(r['text'])}</td></tr>")
-    sig = doc.get("signatory") or {}
-    sig_html = ""
-    if sig.get("name"):
-        sig_html = ("<div class='sig'><div>" + e(sig["name"]) + "</div><div>" + e(sig.get("title", "")) + "</div><div>" + e(sig.get("office", "")) + "</div></div>")
     css = """
     @page { size: Letter; margin: 22mm 25.4mm 20mm 25.4mm; @bottom-right { content: counter(page); font-size: 10pt; } }
     body { font-family: 'TeX Gyre Adventor', 'Century Gothic', 'URW Gothic', 'Avant Garde', sans-serif; font-size: 11.5pt; color: #000; }
@@ -285,9 +265,8 @@ def render_agenda_html(doc: dict) -> str:
     .sub { padding-left: 24pt; }
     .head { text-transform: uppercase; }
     .matter { font-weight: bold; }
-    .sig { margin-top: 28pt; line-height: 1.35; }
     """
-    return f"<html><head><meta charset='utf-8'><style>{css}</style></head><body><table>{''.join(out)}</table>{sig_html}</body></html>"
+    return f"<html><head><meta charset='utf-8'><style>{css}</style></head><body><table>{''.join(out)}</table></body></html>"
 
 
 def render_agenda_pdf(meeting) -> bytes:
