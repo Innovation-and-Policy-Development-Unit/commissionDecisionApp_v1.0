@@ -6,12 +6,40 @@ routed to the next eligible sitting (continuous), with a reconcile pass when a
 sitting closes so any on-time-but-unscheduled items also roll forward.
 
 The Chairman may still admit a carry-over item into the agenda during endorsement
-(see ``MeetingViewSet.admit_reserve``) — the only sanctioned cutoff override.
+(see ``MeetingViewSet.admit_reserve``). A signed paper package lodged by CSU is the
+other, standing exception — see ``respects_cutoff``.
 """
 
 from __future__ import annotations
 
 from django.utils import timezone
+
+
+def respects_cutoff(submission) -> bool:
+    """Whether a sitting's submission cutoff applies to this paper.
+
+    The cutoff reserves the Secretariat's lead time: intake, routing, the
+    responsible unit's checklist review, the assessment and the Secretary's
+    approval gate. A signed paper package has already been through every one of
+    those, on paper — which is why the lodge endpoint creates it straight at
+    Forwarded to Commission rather than walking it up the stages. Holding it to a
+    deadline that exists for work already done only pushes a finished, signed
+    paper to the sitting after next, which is what the Secretariat hit in
+    December 2026: a package lodged on the Tuesday could not reach the Thursday
+    sitting because the default cutoff falls three days before (Meeting.
+    CUTOFF_DAYS_BEFORE).
+    """
+    return not getattr(submission, "lodged_from_paper", False)
+
+
+def _sitting_after(meeting):
+    from .models import Meeting, MeetingStatus
+
+    return (
+        Meeting.objects.filter(status=MeetingStatus.SCHEDULED, date__gt=meeting.date)
+        .order_by("date")
+        .first()
+    )
 
 
 def compute_scheduled_meeting(submission, exclude_meeting=None):
@@ -20,8 +48,13 @@ def compute_scheduled_meeting(submission, exclude_meeting=None):
     Picks the next upcoming sitting; if its effective cutoff has already passed,
     rolls to the sitting after it. ``exclude_meeting`` skips a just-closed sitting
     during reconcile.
+
+    A cutoff-exempt paper (``respects_cutoff``) takes the next sitting whatever the
+    deadline — unless that agenda has already been circulated to the Commissioners,
+    in which case it rolls on rather than landing on a pack they have already been
+    sent.
     """
-    from .models import Meeting, MeetingStatus
+    from .models import AgendaStatus, Meeting, MeetingStatus
 
     now = timezone.now()
     qs = Meeting.objects.filter(
@@ -33,18 +66,23 @@ def compute_scheduled_meeting(submission, exclude_meeting=None):
     nxt = qs.order_by("date").first()
     if not nxt:
         return None
-    if now > nxt.effective_cutoff:
-        later = (
-            Meeting.objects.filter(status=MeetingStatus.SCHEDULED, date__gt=nxt.date)
-            .order_by("date")
-            .first()
-        )
-        return later or nxt
+    if respects_cutoff(submission):
+        if now > nxt.effective_cutoff:
+            return _sitting_after(nxt) or nxt
+        return nxt
+    if nxt.agenda_status == AgendaStatus.CIRCULATED:
+        return _sitting_after(nxt) or nxt
     return nxt
 
 
 def is_carryover(submission, meeting):
-    """True if a commission-ready submission is *late* for this sitting."""
+    """True if a commission-ready submission is *late* for this sitting.
+
+    Never true for a cutoff-exempt paper: it is not late for a deadline it is not
+    held to, and saying otherwise would contradict the agenda it is sitting on.
+    """
+    if not respects_cutoff(submission):
+        return False
     return bool(
         submission.received_at
         and submission.received_at > meeting.effective_cutoff
@@ -89,7 +127,7 @@ def carryover_status(submission):
     if not nearest:
         return None
     target = compute_scheduled_meeting(submission)
-    is_late = ref_time > nearest.effective_cutoff
+    is_late = respects_cutoff(submission) and ref_time > nearest.effective_cutoff
     carried_over = bool(target and target.id != nearest.id)
     return {
         "is_late": is_late,

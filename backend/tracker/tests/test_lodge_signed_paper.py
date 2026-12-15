@@ -21,8 +21,10 @@ PDF = b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\
 URL = "/api/submissions/lodge-signed-paper/"
 
 
-@override_settings(SECURE_SSL_REDIRECT=False, ALLOWED_HOSTS=["*"])
-class LodgeSignedPaperTests(TestCase):
+class _LodgeBase(TestCase):
+    """Shared fixture: a ministry, an agenda section, a sitting a month out, and
+    the two accounts that may lodge."""
+
     def setUp(self):
         self.client = APIClient()
         self.ministry = Ministry.objects.create(code="ZZ_LSP", name="Paper Ministry")
@@ -63,6 +65,9 @@ class LodgeSignedPaperTests(TestCase):
         data.update(over)
         return data
 
+
+@override_settings(SECURE_SSL_REDIRECT=False, ALLOWED_HOSTS=["*"])
+class LodgeSignedPaperTests(_LodgeBase):
     def test_csu_lodges_and_item_lands_on_agenda(self):
         self.client.force_authenticate(user=self.csu)
         res = self.client.post(URL, self._payload(), format="multipart")
@@ -136,3 +141,110 @@ class LodgeSignedPaperTests(TestCase):
         self.assertEqual(listing.status_code, 200)
         rows = listing.data["results"] if isinstance(listing.data, dict) else listing.data
         self.assertIn(res.data["id"], [r["id"] for r in rows])
+
+
+@override_settings(SECURE_SSL_REDIRECT=False, ALLOWED_HOSTS=["*"])
+class LodgeSignedPaperDocumentsTests(_LodgeBase):
+    """The package is rarely one file: submission, attachments, checklist and
+    assessment are usually separate scans."""
+
+    def test_every_uploaded_scan_is_stored(self):
+        self.client.force_authenticate(user=self.csu)
+        res = self.client.post(URL, self._payload(files=[
+            SimpleUploadedFile("package.pdf", PDF, content_type="application/pdf"),
+            SimpleUploadedFile("checklist.pdf", PDF, content_type="application/pdf"),
+            SimpleUploadedFile("assessment.pdf", PDF, content_type="application/pdf"),
+        ]), format="multipart")
+        self.assertEqual(res.status_code, 201, res.content)
+
+        sub = Submission.objects.get(pk=res.data["id"])
+        docs = list(sub.documents.order_by("id"))
+        self.assertEqual([d.original_name for d in docs],
+                         ["package.pdf", "checklist.pdf", "assessment.pdf"])
+        # The first upload is the package itself; the rest are its attachments.
+        self.assertEqual(docs[0].description, "Signed paper package")
+        self.assertEqual({d.description for d in docs[1:]}, {"Scanned attachment"})
+
+
+@override_settings(SECURE_SSL_REDIRECT=False, ALLOWED_HOSTS=["*"])
+class LodgeSignedPaperCutoffTests(_LodgeBase):
+    """The sitting's submission cutoff buys the Secretariat time to take a paper
+    through intake, checklist and assessment. A lodged package has already been
+    through all of it on paper, so the deadline does not apply to it — see
+    agenda_carryover.respects_cutoff."""
+
+    def setUp(self):
+        super().setUp()
+        # Two days out: inside the 3-day default cutoff, so the deadline has passed.
+        self.soon = Meeting.objects.create(
+            title="Thursday sitting", date=timezone.now().date() + timedelta(days=2),
+            time="08:00", venue="Boardroom", status=MeetingStatus.SCHEDULED,
+            min_items=2, max_items=30,
+        )
+        # self.meeting (+30 days) from the parent setUp is the sitting after it.
+
+    def _lodge(self, **over):
+        self.client.force_authenticate(user=self.csu)
+        res = self.client.post(URL, self._payload(**over), format="multipart")
+        self.assertEqual(res.status_code, 201, res.content)
+        return res
+
+    def test_lodged_paper_makes_the_next_sitting_despite_the_passed_cutoff(self):
+        res = self._lodge()
+        item = AgendaItem.objects.get(submission_id=res.data["id"])
+        self.assertEqual(item.meeting_id, self.soon.id)
+        self.assertTrue(res.data["placed_on_agenda"])
+
+    def test_an_ordinary_submission_still_rolls_past_the_passed_cutoff(self):
+        """The control: nothing changes for a paper that came up through the stages."""
+        from tracker.agenda_carryover import compute_scheduled_meeting
+
+        ordinary = Submission.objects.create(
+            title="Came up through SCDMS", ministry=self.ministry,
+            current_stage=WorkflowStage.FORWARDED_TO_COMMISSION,
+            received_at=timezone.now(), created_by=self.officer,
+        )
+        self.assertEqual(compute_scheduled_meeting(ordinary).id, self.meeting.id)
+
+    def test_a_circulated_agenda_is_not_disturbed(self):
+        """Commissioners already hold that pack, so it rolls to the sitting after."""
+        from tracker.models import AgendaStatus
+
+        self.soon.agenda_status = AgendaStatus.CIRCULATED
+        self.soon.save(update_fields=["agenda_status"])
+        res = self._lodge()
+        item = AgendaItem.objects.get(submission_id=res.data["id"])
+        self.assertEqual(item.meeting_id, self.meeting.id)
+
+    def test_a_full_sitting_is_not_overloaded(self):
+        """admit_reserve refuses to go past max_items; auto-placement now agrees."""
+        filler = Submission.objects.create(
+            title="Already on the agenda", ministry=self.ministry,
+            current_stage=WorkflowStage.FORWARDED_TO_COMMISSION,
+            received_at=timezone.now(), created_by=self.officer,
+        )
+        AgendaItem.objects.create(
+            meeting=self.soon, submission=filler, category="appointment", sequence=1,
+        )
+        self.soon.max_items = 1
+        self.soon.save(update_fields=["max_items"])
+
+        res = self._lodge()
+        self.assertFalse(res.data["placed_on_agenda"])
+        self.assertEqual(res.data["not_placed_reason"], "sitting_full")
+        self.assertFalse(AgendaItem.objects.filter(submission_id=res.data["id"]).exists())
+
+    def test_a_lodged_paper_is_never_reported_as_late(self):
+        from tracker.agenda_carryover import carryover_status, is_carryover
+
+        res = self._lodge()
+        sub = Submission.objects.get(pk=res.data["id"])
+        self.assertFalse(is_carryover(sub, self.soon))
+        self.assertFalse(carryover_status(sub)["is_late"])
+
+    def test_the_workflow_event_records_why_the_cutoff_was_passed_over(self):
+        res = self._lodge()
+        event = WorkflowEvent.objects.get(
+            submission_id=res.data["id"], new_stage=WorkflowStage.FORWARDED_TO_COMMISSION,
+        )
+        self.assertIn("regardless of its submission cutoff", event.remarks)

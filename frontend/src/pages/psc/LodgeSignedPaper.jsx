@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { X } from 'lucide-react'
 import PageHeader from '../../components/shared/PageHeader'
 import api from '../../api/client'
 import { useToast } from '../../context/ToastContext'
@@ -12,10 +13,29 @@ import BaseMessageBar from '../../components/shared/BaseMessageBar'
 
 const today = () => new Date().toISOString().slice(0, 10)
 
+// Scans arrive from the scanner in batches, so the picker adds to what is
+// already chosen instead of replacing it. Identity is name + size + mtime:
+// the same scan picked twice is the same file, two scans that happen to share
+// a name are not.
+const fileKey = (f) => `${f.name}:${f.size}:${f.lastModified}`
+
+const formatSize = (bytes) => {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+const BACKLOG_REASONS = {
+  no_sitting: 'No upcoming sitting is scheduled, so it is waiting in the Sitting Workspace backlog for the Secretary to place.',
+  sitting_full: 'The next sitting is already at its agenda capacity, so it is waiting in the Sitting Workspace backlog for the Secretary to place.',
+  not_placed: 'It is waiting in the Sitting Workspace backlog for the Secretary to place.',
+}
+
 /**
  * CSU staff (Receptionist as back-up) scan the complete package the Secretary signed
  * on paper and upload it here. The submission is created at "Forwarded to Commission"
- * and placed on the same agenda as submissions that came through SCDMS online.
+ * and placed on the next sitting's agenda — the submission cutoff does not apply, since
+ * the package was assessed and signed on paper before it ever reached SCDMS.
  * Backend: POST /submissions/lodge-signed-paper/
  */
 export default function LodgeSignedPaper() {
@@ -30,6 +50,7 @@ export default function LodgeSignedPaper() {
   const [errors, setErrors] = useState({})
   const [saving, setSaving] = useState(false)
   const [result, setResult] = useState(null)
+  const fileInput = useRef(null)
 
   useEffect(() => {
     api.get('/ministries/').then(r => setMinistries(r.data)).catch(() => {})
@@ -37,6 +58,25 @@ export default function LodgeSignedPaper() {
 
   const set = (key) => (e, value) =>
     setForm(f => ({ ...f, [key]: value !== undefined ? value : e.target.value }))
+
+  const addFiles = (e) => {
+    const picked = Array.from(e.target.files || [])
+    setFiles(prev => {
+      const seen = new Set(prev.map(fileKey))
+      return [...prev, ...picked.filter(f => !seen.has(fileKey(f)))]
+    })
+    // Clear the input so removing a file and picking it again still fires onChange.
+    if (fileInput.current) fileInput.current.value = ''
+  }
+
+  const removeFile = (key) => setFiles(prev => prev.filter(f => fileKey(f) !== key))
+
+  const makeMain = (key) => setFiles((prev) => {
+    const picked = prev.find(f => fileKey(f) === key)
+    return picked ? [picked, ...prev.filter(f => fileKey(f) !== key)] : prev
+  })
+
+  const totalSize = files.reduce((n, f) => n + f.size, 0)
 
   const submit = async (e) => {
     e.preventDefault()
@@ -80,7 +120,7 @@ export default function LodgeSignedPaper() {
             ? 'It is marked as a test and was NOT placed on any agenda.'
             : result.placed_on_agenda
             ? `It was placed on the agenda for ${result.meeting}.`
-            : 'No upcoming sitting was available, so it is waiting in the Sitting Workspace backlog for the Secretary to place.'}
+            : BACKLOG_REASONS[result.not_placed_reason] || BACKLOG_REASONS.not_placed}
         </BaseMessageBar>
         <div className="flex gap-2">
           <BaseButton onClick={reset}>Lodge another</BaseButton>
@@ -95,7 +135,8 @@ export default function LodgeSignedPaper() {
       <PageHeader title="Lodge signed paper submission" />
       <p className="text-sm text-slate-600 dark:text-slate-400">
         Scan the complete package after the Secretary has signed it on paper (submission, attachments,
-        checklist and assessment) and upload it here. It goes straight to the agenda.
+        checklist and assessment) and upload it here. It goes straight onto the next sitting's agenda,
+        whether or not that sitting's submission deadline has passed.
       </p>
 
       <BaseSelect
@@ -133,13 +174,60 @@ export default function LodgeSignedPaper() {
         </label>
         <input
           id="signed-files"
+          ref={fileInput}
           type="file"
           multiple
           accept=".pdf,image/*"
-          onChange={e => setFiles(Array.from(e.target.files || []))}
+          onChange={addFiles}
           className="block w-full text-sm"
         />
-        <p className="mt-1 text-xs text-slate-500">The first file is the main package; others are stored as scanned attachments.</p>
+        <p className="mt-1 text-xs text-slate-500">
+          Add as many documents as the package has — choose them together or a few at a time, they add up.
+          The first is the main package; the rest are stored as scanned attachments.
+        </p>
+
+        {files.length > 0 && (
+          <ul className="mt-3 space-y-1.5">
+            {files.map((f, idx) => {
+              const key = fileKey(f)
+              return (
+                <li
+                  key={key}
+                  className="flex items-center gap-2 rounded border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-sm"
+                >
+                  <span className="flex-1 truncate" title={f.name}>{f.name}</span>
+                  <span className="shrink-0 text-xs text-slate-500">{formatSize(f.size)}</span>
+                  {idx === 0 ? (
+                    <span className="shrink-0 rounded bg-slate-100 dark:bg-slate-700 px-1.5 py-0.5 text-xs">
+                      Main package
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => makeMain(key)}
+                      className="shrink-0 text-xs text-blue-600 hover:underline"
+                    >
+                      Make main
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => removeFile(key)}
+                    aria-label={`Remove ${f.name}`}
+                    className="shrink-0 text-slate-400 hover:text-red-600"
+                  >
+                    <X size={15} />
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+        {files.length > 0 && (
+          <p className="mt-1.5 text-xs text-slate-500">
+            {files.length} {files.length === 1 ? 'document' : 'documents'} attached · {formatSize(totalSize)} total
+          </p>
+        )}
         {errors.files && <p className="mt-1 text-xs text-red-600">{errors.files}</p>}
       </div>
 
