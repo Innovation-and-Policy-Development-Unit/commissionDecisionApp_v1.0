@@ -11349,6 +11349,15 @@ class AgendaItemViewSet(viewsets.ModelViewSet):
         "meeting", "submission", "submission__form_category", "submission__ministry",
     ).all()
     serializer_class = AgendaItemSerializer
+    # An agenda is one list, not a page of one: the Agenda page, the Sitting
+    # Pack and the readiness count all want the whole sitting, and the PDF is
+    # rendered server-side from the full queryset. Under the project's default
+    # page size of 50 that only mattered while the agenda was capped at 30
+    # items; raising the cap to 200 on 16 Dec 2026 immediately produced a
+    # 67-item sitting whose page showed "Items: 50 / 200" and whose Sitting
+    # Pack would have hidden every item past the fiftieth, while the exported
+    # PDF carried all 67. The cap keeps the response bounded.
+    pagination_class = None
 
     _AGENDA_MANAGER_ROLES = {Role.PSC_SECRETARY, Role.SENIOR_ADMIN_OFFICER, Role.PSC_ADMIN}
 
@@ -11607,8 +11616,8 @@ class APIKeyViewSet(viewsets.ModelViewSet):
 # Settings that change what the AI masking layer hides or blocks on. Saving one
 # has to reach every process, not just the one that served the request.
 _AI_MASKING_SETTING_KEYS = frozenset({
-    "AI_EXTRA_NAMES", "AI_BLOCK_UNMASKED_NAMES", "AI_MASK_PERSONAL_DATA",
-    "AI_BLOCK_SENSITIVE_CASES",
+    "AI_EXTRA_NAMES", "AI_EXTRA_VOCABULARY", "AI_BLOCK_UNMASKED_NAMES",
+    "AI_MASK_PERSONAL_DATA", "AI_BLOCK_SENSITIVE_CASES",
 })
 
 

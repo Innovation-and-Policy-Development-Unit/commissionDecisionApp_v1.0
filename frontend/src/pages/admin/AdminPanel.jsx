@@ -1638,7 +1638,7 @@ export function SettingsTab({ settings, onRefresh }) {
   useEffect(() => {
     const s = {}
     settings.forEach(item => { s[item.key] = item.value })
-    const defaults = ['ENABLE_USER_FEEDBACK', 'INTAKE_RECEPTIONIST_ENABLED', 'INTAKE_HR_ENABLED', 'DG_EMAIL_APPROVAL_ENABLED', 'DG_EMAIL_APPROVAL_MINISTRIES', 'DG_APPROVAL_REQUIRE_PIN', 'AI_PACKAGE_VALIDATION_ENABLED', 'AI_CHECKLIST_AUTOFILL_ENABLED', 'AI_BLOCK_UNMASKED_NAMES', 'AI_BLOCK_SENSITIVE_CASES', 'AI_EXTRA_NAMES', 'AI_DRY_RUN', 'GEMINI_API_KEY', 'TWO_FACTOR_REQUIRED', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_TLS', 'SMTP_SSL', 'DEFAULT_FROM_EMAIL', 'AXES_FAILURE_LIMIT', 'AXES_COOLOFF_MINUTES', 'LOGIN_RATE_LIMIT', 'PASSWORD_MIN_LENGTH', 'PASSWORD_REQUIRE_UPPERCASE', 'PASSWORD_REQUIRE_LOWERCASE', 'PASSWORD_REQUIRE_DIGITS', 'PASSWORD_REQUIRE_SPECIAL', 'PASSWORD_HISTORY_COUNT', 'PASSWORD_MAX_AGE_DAYS']
+    const defaults = ['ENABLE_USER_FEEDBACK', 'INTAKE_RECEPTIONIST_ENABLED', 'INTAKE_HR_ENABLED', 'DG_EMAIL_APPROVAL_ENABLED', 'DG_EMAIL_APPROVAL_MINISTRIES', 'DG_APPROVAL_REQUIRE_PIN', 'AI_PACKAGE_VALIDATION_ENABLED', 'AI_CHECKLIST_AUTOFILL_ENABLED', 'AI_BLOCK_UNMASKED_NAMES', 'AI_BLOCK_SENSITIVE_CASES', 'AI_EXTRA_NAMES', 'AI_EXTRA_VOCABULARY', 'AI_DRY_RUN', 'GEMINI_API_KEY', 'TWO_FACTOR_REQUIRED', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_TLS', 'SMTP_SSL', 'DEFAULT_FROM_EMAIL', 'AXES_FAILURE_LIMIT', 'AXES_COOLOFF_MINUTES', 'LOGIN_RATE_LIMIT', 'PASSWORD_MIN_LENGTH', 'PASSWORD_REQUIRE_UPPERCASE', 'PASSWORD_REQUIRE_LOWERCASE', 'PASSWORD_REQUIRE_DIGITS', 'PASSWORD_REQUIRE_SPECIAL', 'PASSWORD_HISTORY_COUNT', 'PASSWORD_MAX_AGE_DAYS']
     defaults.forEach(k => { if (s[k] === undefined) s[k] = '' })
     if (s.ENABLE_USER_FEEDBACK === '') s.ENABLE_USER_FEEDBACK = 'true'
     if (s.INTAKE_RECEPTIONIST_ENABLED === '') s.INTAKE_RECEPTIONIST_ENABLED = 'true'
@@ -2065,6 +2065,18 @@ export function SettingsTab({ settings, onRefresh }) {
               placeholder={'Kalo Bebe\nRosalie Tabi'}
               value={form.AI_EXTRA_NAMES || ''}
               onChange={e => setForm({ ...form, AI_EXTRA_NAMES: e.target.value })}
+            />
+          </div>
+          <div className="space-y-1.5 p-4 rounded-xl border bg-white dark:bg-slate-800/40">
+            <label htmlFor="ai-extra-vocabulary" className="text-sm font-medium">Words that are not names</label>
+            <p className="text-xs text-slate-500">Job titles and form labels that read like a person&rsquo;s name on a scanned form, such as &ldquo;Highest Qualification&rdquo;. Listing one here stops it blocking a brief. Do not put these under &ldquo;Names to mask&rdquo;: a masked name&rsquo;s words stop counting as ordinary words everywhere, which blocks other papers and blanks the words out of their briefs. One per line.</p>
+            <textarea
+              id="ai-extra-vocabulary"
+              rows={4}
+              className="input w-full font-mono text-sm"
+              placeholder={'Highest Qualification\nMessenger Driver'}
+              value={form.AI_EXTRA_VOCABULARY || ''}
+              onChange={e => setForm({ ...form, AI_EXTRA_VOCABULARY: e.target.value })}
             />
           </div>
         </section>
