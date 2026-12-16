@@ -248,3 +248,52 @@ class LodgeSignedPaperCutoffTests(_LodgeBase):
             submission_id=res.data["id"], new_stage=WorkflowStage.FORWARDED_TO_COMMISSION,
         )
         self.assertIn("regardless of its submission cutoff", event.remarks)
+
+
+@override_settings(SECURE_SSL_REDIRECT=False, ALLOWED_HOSTS=["*"])
+class AgendaItemManualAddCutoffTests(_LodgeBase):
+    """Adding a paper to a sitting by hand goes through AgendaItemViewSet, which
+    carries its own cutoff check — a second gate, separate from the one
+    compute_scheduled_meeting() consults. Exempting only the automatic path left
+    the Secretary unable to put a lodged package onto the sitting it had just
+    been lodged for.
+    """
+
+    def setUp(self):
+        super().setUp()
+        # Two days out, so the default 3-day cutoff is already behind us.
+        self.soon = Meeting.objects.create(
+            title="Thursday sitting", date=timezone.now().date() + timedelta(days=2),
+            time="08:00", venue="Boardroom", status=MeetingStatus.SCHEDULED,
+            min_items=2, max_items=30,
+        )
+        self.secretary = self._user("lsp_secretary", Role.PSC_SECRETARY)
+        self.client.force_authenticate(user=self.secretary)
+
+    def _submission(self, *, lodged):
+        return Submission.objects.create(
+            title="Resignation of A. Person", ministry=self.ministry,
+            current_stage=WorkflowStage.FORWARDED_TO_COMMISSION,
+            received_at=timezone.now(), created_by=self.officer,
+            lodged_from_paper=lodged,
+        )
+
+    def _add(self, submission):
+        return self.client.post(
+            "/api/agenda-items/",
+            {"meeting": self.soon.id, "submission": submission.id, "category": "appointment"},
+            format="json",
+        )
+
+    def test_a_lodged_paper_can_be_hand_added_after_the_cutoff(self):
+        res = self._add(self._submission(lodged=True))
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertTrue(AgendaItem.objects.filter(meeting=self.soon).exists())
+
+    def test_an_ordinary_submission_is_still_refused_after_the_cutoff(self):
+        """The control: the exemption is for lodged packages, nothing wider. A
+        late ordinary paper still goes through the Chairman's admit_reserve."""
+        res = self._add(self._submission(lodged=False))
+        self.assertEqual(res.status_code, 403, res.content)
+        self.assertIn("cutoff", res.content.decode().lower())
+        self.assertFalse(AgendaItem.objects.filter(meeting=self.soon).exists())
