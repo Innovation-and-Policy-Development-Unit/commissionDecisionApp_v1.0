@@ -475,7 +475,7 @@ export default function Agenda() {
   const readOnly     = isCompleted || !canManageAgenda
   const totalItems   = items.length
   const agendaStatus = selectedMeeting?.agenda_status || 'draft'
-  const maxItems     = selectedMeeting?.max_items ?? 30
+  const maxItems     = selectedMeeting?.max_items ?? 200  // mirrors Meeting.max_items' default
   const minItems     = selectedMeeting?.min_items ?? 5
   const capacityPct  = maxItems > 0 ? Math.min(totalItems / maxItems, 1) : 0
   const isOverCapacity = totalItems > maxItems

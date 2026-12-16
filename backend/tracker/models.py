@@ -666,10 +666,13 @@ class Meeting(models.Model):
         help_text="Submissions after this datetime are queued for the next meeting.",
     )
     max_items = models.PositiveIntegerField(
-        default=30,
+        default=200,
         help_text=(
             "Maximum number of agenda items this meeting can accommodate. "
-            "Items beyond this limit should be deferred to the next meeting."
+            "Items beyond this limit should be deferred to the next meeting. "
+            "Raised from 30 to 200 on 2026-12-16: a pilot sitting hit the cap "
+            "and the Commission does not want items deferred for want of a "
+            "slot. Editable per sitting in the Sitting Workspace."
         ),
     )
     min_items = models.PositiveIntegerField(
