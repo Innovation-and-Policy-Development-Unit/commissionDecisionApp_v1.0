@@ -11376,8 +11376,20 @@ class AgendaItemViewSet(viewsets.ModelViewSet):
                 except PSCFormType.DoesNotExist:
                     pass
 
-        # Enforce effective cutoff (manual submission_cutoff or auto 3-day rule)
-        if submission.received_at:
+        # Enforce effective cutoff (manual submission_cutoff or auto 3-day rule).
+        #
+        # A lodged signed paper is exempt, exactly as it is when the sitting is
+        # chosen for it automatically — the work the cutoff buys the Secretariat
+        # lead time for has already happened on paper, before it ever reached
+        # SCDMS. respects_cutoff() is the one place that decides this.
+        #
+        # The exemption was added to the automatic path alone and this hand-add
+        # path was missed, so the Secretary could not put a lodged package onto
+        # the sitting it had just been lodged for: "Submission received after the
+        # cutoff (14 Dec 2026 23:59). It cannot be added to MTG-2026-003."
+        from .agenda_carryover import respects_cutoff
+
+        if submission.received_at and respects_cutoff(submission):
             effective_cutoff = meeting.effective_cutoff
             if submission.received_at > effective_cutoff:
                 next_meeting = Meeting.objects.filter(
