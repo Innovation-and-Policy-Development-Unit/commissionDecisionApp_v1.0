@@ -2092,7 +2092,23 @@ class SubmissionViewSet(viewsets.ModelViewSet):
             validate_agenda_section_code(category)
         except ValueError as exc:
             raise ValidationError({"agenda_category": str(exc)}) from exc
-        if not category or AgendaSection.objects.filter(code=category, is_special=True).exists():
+        # Special sections are meeting-only structure the Secretariat fills in
+        # during the sitting, not somewhere a paper is lodged — with one
+        # exception. Matters Arising is where a signed package belongs when it
+        # answers an item the Commission deferred, and the Secretary had no way
+        # to lodge one there (December 2026).
+        #
+        # Note it carries no AgendaDeferral: that record means "the Commission
+        # deferred this at sitting X", which did not happen here, and inventing
+        # one would put a deferral in the register that never took place. The
+        # agenda line falls back to "Previous meetings" until someone types the
+        # earlier sitting's reference on the item — see derive_matters_arising.
+        from .models import AgendaCategory
+
+        if not category or (
+            category != AgendaCategory.MATTERS_ARISING
+            and AgendaSection.objects.filter(code=category, is_special=True).exists()
+        ):
             raise ValidationError({"agenda_category": "Please select an agenda section."})
 
         try:
