@@ -29,7 +29,7 @@ def unenforce(apps, schema_editor):
 class Migration(migrations.Migration):
 
     dependencies = [
-        ("tracker", "0335_restore_lodge_signed_paper_permission"),
+        ("tracker", "0336_agenda_capacity_200"),
     ]
 
     operations = [
