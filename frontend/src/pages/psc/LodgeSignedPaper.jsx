@@ -13,6 +13,12 @@ import BaseMessageBar from '../../components/shared/BaseMessageBar'
 
 const today = () => new Date().toISOString().slice(0, 10)
 
+// A field SCDMS filled from the scan says so on its own label: the officer can
+// then see at a glance which values are the machine's guess and which are
+// their own.
+const fromScan = (suggested, key, label) =>
+  suggested[key] ? `${label} (from the scan \u2014 check it)` : label
+
 // Scans arrive from the scanner in batches, so the picker adds to what is
 // already chosen instead of replacing it. Identity is name + size + mtime:
 // the same scan picked twice is the same file, two scans that happen to share
@@ -49,6 +55,11 @@ export default function LodgeSignedPaper() {
   const [files, setFiles] = useState([])
   const [errors, setErrors] = useState({})
   const [saving, setSaving] = useState(false)
+  // Reading the scan: what came back is a suggestion, so the fields it filled
+  // are marked and stay editable. Nothing is filled over something typed.
+  const [reading, setReading] = useState(false)
+  const [readNote, setReadNote] = useState(null)
+  const [suggested, setSuggested] = useState({})
   const [result, setResult] = useState(null)
   const fileInput = useRef(null)
 
@@ -59,11 +70,56 @@ export default function LodgeSignedPaper() {
   const set = (key) => (e, value) =>
     setForm(f => ({ ...f, [key]: value !== undefined ? value : e.target.value }))
 
+  // The scan is read on the server (local OCR, nothing sent to an AI service)
+  // and the empty fields are filled from it. Only the first file is read: it
+  // is the main package, the rest are attachments.
+  const readPackage = async (file) => {
+    setReading(true)
+    setReadNote(null)
+    try {
+      const body = new FormData()
+      body.append('files', file)
+      const { data } = await api.post('/submissions/read-signed-paper/', body, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      })
+      const s = data?.suggestions || {}
+      const filled = {}
+      setForm(prev => {
+        const next = { ...prev }
+        for (const key of ['ministry', 'agenda_category', 'title']) {
+          if (s[key] && !String(prev[key] || '').trim()) {
+            next[key] = String(s[key])
+            filled[key] = true
+          }
+        }
+        // The date defaults to today, so there is nothing to preserve.
+        if (s.paper_signed_on) {
+          next.paper_signed_on = s.paper_signed_on
+          filled.paper_signed_on = true
+        }
+        return next
+      })
+      setSuggested(prev => ({ ...prev, ...filled }))
+      const count = Object.keys(filled).length
+      if (data?.error) setReadNote({ tone: 'warning', text: data.error })
+      else if (count) setReadNote({ tone: 'info', text: `Filled ${count} field${count === 1 ? '' : 's'} from the scan. Check each one before lodging.` })
+      else setReadNote({ tone: 'warning', text: 'The scan was read but none of the fields could be matched. Fill them in by hand.' })
+    } catch {
+      setReadNote({ tone: 'warning', text: 'Could not read the scan. Fill the fields in by hand.' })
+    } finally {
+      setReading(false)
+    }
+  }
+
   const addFiles = (e) => {
     const picked = Array.from(e.target.files || [])
+    let isFirst = false
     setFiles(prev => {
       const seen = new Set(prev.map(fileKey))
-      return [...prev, ...picked.filter(f => !seen.has(fileKey(f)))]
+      const added = picked.filter(f => !seen.has(fileKey(f)))
+      isFirst = prev.length === 0 && added.length > 0
+      if (isFirst) readPackage(added[0])
+      return [...prev, ...added]
     })
     // Clear the input so removing a file and picking it again still fires onChange.
     if (fileInput.current) fileInput.current.value = ''
@@ -107,6 +163,8 @@ export default function LodgeSignedPaper() {
   const reset = () => {
     setResult(null)
     setFiles([])
+    setSuggested({})
+    setReadNote(null)
     setForm(f => ({ ...f, title: '', notes: '', paper_signed_on: today() }))
   }
 
@@ -138,9 +196,23 @@ export default function LodgeSignedPaper() {
         checklist and assessment) and upload it here. It goes straight onto the next sitting's agenda,
         whether or not that sitting's submission deadline has passed.
       </p>
+      <p className="text-sm text-slate-600 dark:text-slate-400">
+        Upload the scan first and SCDMS will read it and fill in what it can. The scan is read on the
+        server &mdash; no part of the package is sent to an AI service. Every field it fills stays
+        yours to correct.
+      </p>
+
+      {reading && (
+        <BaseMessageBar intent="info">Reading the scan&hellip;</BaseMessageBar>
+      )}
+      {!reading && readNote && (
+        <BaseMessageBar intent={readNote.tone === 'warning' ? 'warning' : 'info'}>
+          {readNote.text}
+        </BaseMessageBar>
+      )}
 
       <BaseSelect
-        label="Ministry"
+        label={fromScan(suggested, 'ministry', 'Ministry')}
         required
         placeholder="— Select ministry —"
         value={form.ministry}
@@ -149,17 +221,19 @@ export default function LodgeSignedPaper() {
         error={errors.ministry}
       />
       <BaseSelect
-        label="Agenda section"
+        label={fromScan(suggested, 'agenda_category', 'Agenda section')}
         required
         placeholder="— Select agenda section —"
         value={form.agenda_category}
-        options={sections.filter(s => !s.isSpecial).map(s => ({ value: s.value, label: s.label.replace(/^\d+\.\s*/, '') }))}
+        options={sections
+          .filter(s => !s.isSpecial || s.value === 'matters_arising')
+          .map(s => ({ value: s.value, label: s.label.replace(/^\d+\.\s*/, '') }))}
         onChange={set('agenda_category')}
         error={errors.agenda_category}
       />
-      <BaseInput label="Title" required value={form.title} onChange={set('title')} error={errors.title} />
+      <BaseInput label={fromScan(suggested, 'title', 'Title')} required value={form.title} onChange={set('title')} error={errors.title} />
       <BaseInput
-        label="Date the Secretary signed"
+        label={fromScan(suggested, 'paper_signed_on', 'Date the Secretary signed')}
         type="date"
         required
         max={today()}
