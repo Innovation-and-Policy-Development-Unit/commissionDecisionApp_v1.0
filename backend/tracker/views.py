@@ -1977,6 +1977,73 @@ class SubmissionViewSet(viewsets.ModelViewSet):
             return Response(serializer.data)
         return Response(SubmissionPrivateNoteSerializer(note).data)
 
+    @action(detail=False, methods=["post"], url_path="read-signed-paper",
+            parser_classes=[parsers.MultiPartParser, parsers.FormParser])
+    def read_signed_paper(self, request):
+        """
+        Read an uploaded scan and suggest the lodge form's fields.
+
+        Nothing is created and nothing is stored: the scan is written to a
+        temporary file, read, and deleted. The response is a set of
+        suggestions for the officer to check before lodging, and a field the
+        scan does not support is left out rather than guessed at.
+
+        Text extraction is local (PyMuPDF, then Tesseract) and no part of the
+        package is sent to an AI service — see ai/lodge_autofill.
+
+        Multipart field: files (the first is read; it is the main package).
+        """
+        import os
+        import tempfile
+
+        from rest_framework.exceptions import ValidationError
+
+        from .ai.lodge_autofill import read_package
+        from .file_validation import FileValidationError, validate_upload
+        from .rbac import rbac_user_can_lodge_signed_paper
+
+        if not rbac_user_can_lodge_signed_paper(request.user):
+            raise PermissionDenied(
+                "Only CSU staff or the Receptionist may lodge a signed paper submission."
+            )
+
+        files = request.FILES.getlist("files")
+        if not files:
+            raise ValidationError({"files": "Attach the scanned signed package."})
+        uploaded = files[0]
+        if uploaded.size > self.MAX_UPLOAD_FILE_SIZE:
+            raise ValidationError({
+                "files": f"File '{uploaded.name}' exceeds the "
+                         f"{self.MAX_UPLOAD_FILE_SIZE // (1024 * 1024)} MB limit.",
+            })
+        try:
+            validate_upload(uploaded, kind="document")
+        except FileValidationError as exc:
+            raise ValidationError({"files": str(exc)}) from exc
+
+        suffix = os.path.splitext(uploaded.name)[1][:10]
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+                for chunk in uploaded.chunks():
+                    tmp.write(chunk)
+                tmp_path = tmp.name
+            suggestions, error = read_package(
+                file_path=tmp_path, original_name=uploaded.name,
+                today=timezone.localdate(),
+            )
+        finally:
+            if tmp_path:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    import logging as _lg
+                    _lg.getLogger("scdms.app").warning(
+                        "Could not remove temporary scan %s", tmp_path
+                    )
+
+        return Response({"suggestions": suggestions, "error": error})
+
     @action(detail=False, methods=["post"], url_path="lodge-signed-paper",
             parser_classes=[parsers.MultiPartParser, parsers.FormParser])
     def lodge_signed_paper(self, request):
