@@ -32,6 +32,7 @@ const menuItems = [
       { label: 'Dashboard',   labelKey: 'nav.dashboard',   icon: LayoutDashboard, path: '/' },
       { label: 'Submissions', labelKey: 'nav.submissions', icon: FileText,        path: '/submissions' },
       { label: 'Lodge Signed Paper', labelKey: 'nav.lodge_signed_paper', icon: FileText, path: '/submissions/lodge-paper', userFlag: 'can_lodge_signed_paper' },
+      { label: 'Lodge Papers (Batch)', labelKey: 'nav.lodge_signed_paper_batch', icon: FileText, path: '/submissions/lodge-paper/batch', userFlag: 'can_lodge_signed_paper' },
     ],
   },
   {

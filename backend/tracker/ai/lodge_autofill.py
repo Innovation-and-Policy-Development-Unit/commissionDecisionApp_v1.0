@@ -30,6 +30,13 @@ logger = logging.getLogger(__name__)
 # submission itself, not buried in sixty pages of attachments.
 MAX_CHARS = 20000
 
+# Only the first pages are read. Every field the form wants is on the face of
+# the submission — letterhead, subject line, the dates block — and OCR is by
+# far the dearest part: the December 2026 scans ran 3-7 seconds for two pages,
+# and one of them was 46 pages long. Over a stack of twenty packages that
+# difference is the feature being usable or not.
+AUTOFILL_PAGES = 2
+
 _MONTHS = {
     "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
     "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
@@ -56,9 +63,17 @@ _SIGNED_NEAR = re.compile(
     r"secretary['’]?s?\s+signature|approved\s+on)\b"
 )
 
+# Real PSC board submission papers label the subject three ways, seen on the
+# scans of December 2026: "Subject:", "SUBJECT:" and "Subject matter RE:".
+# The optional "re" is what the third one needs.
 _TITLE_LABEL = re.compile(
-    r"(?im)^\s*(?:subject|re|title|submission\s+title|matter)\s*[:\-]\s*(?P<v>[^\n]{6,200})\s*$"
+    r"(?im)^[ \t]*(?:subject(?:\s+matter)?|re|title|submission\s+title|matter)[ \t]*"
+    r"(?:\bre\b[ \t]*)?[:\-][ \t]*(?P<v>[^\n]{6,200})"
 )
+# A subject that runs onto a second line ("… — Area Administrator / South
+# Erromango — Mr Joe Nare Mete"). The continuation is taken only when the first
+# line does not end in a full stop and the next line is not itself a label.
+_NEXT_LABEL = re.compile(r"(?i)^[ \t]*[A-Za-z][A-Za-z \t]{2,30}[:.]")
 
 
 def _parse_date(m: re.Match, numeric: bool) -> date | None:
@@ -88,13 +103,19 @@ def find_dates(text: str) -> list[tuple[int, date]]:
 
 
 def suggest_signed_on(text: str, *, today: date | None = None) -> date | None:
-    """The date the Secretary signed.
+    """The date the Secretary signed, or None.
 
-    A package carries many dates — the ministry's own letter, the officer's
-    appointment, the meeting it is bound for. The one we want sits beside a
-    signature, so a date within 200 characters of a signing word wins. With no
-    such date, the latest date that is not in the future is the next best
-    guess: a signature is the last thing to go on a package.
+    A package is full of dates that are not it: the sitting that first
+    considered the matter, when the ministry submitted, when the officer was
+    appointed. Only a date sitting within 200 characters of a signing word is
+    offered.
+
+    There used to be a fallback here — the latest date that was not in the
+    future — and the December 2026 scans showed how badly it misfires: on a
+    report whose only front-page dates were a March sitting and a November
+    submission, it confidently proposed the March sitting as the signing date.
+    The signature itself is usually on the last page, which the two-page read
+    never sees, so an empty box the officer fills is the honest answer.
     """
     today = today or date.today()
     dates = [(pos, d) for pos, d in find_dates(text[:MAX_CHARS]) if d <= today]
@@ -102,16 +123,28 @@ def suggest_signed_on(text: str, *, today: date | None = None) -> date | None:
         return None
     marks = [m.start() for m in _SIGNED_NEAR.finditer(text[:MAX_CHARS])]
     near = [d for pos, d in dates if any(abs(pos - mark) <= 200 for mark in marks)]
-    if near:
-        return max(near)
-    return max(d for _, d in dates)
+    return max(near) if near else None
+
+
+def _normalise_org(value: str) -> str:
+    """Fold the differences OCR and house style introduce.
+
+    A scan gives "Ministry of Lands & Natural Resources" where the register
+    holds "Ministry of Lands and Natural Resources", and Tesseract reads the
+    capital I of MOIA as a lower-case l. Case, ampersands, punctuation and
+    runs of whitespace all stop mattering here.
+    """
+    text = (value or "").lower()
+    text = text.replace("&", " and ")
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return f" {' '.join(text.split())} "
 
 
 def suggest_ministry(text: str):
     """Match the package against the Ministry table. Returns a Ministry or None.
 
     Longest name first, so "Ministry of Health" does not win over "Ministry of
-    Health and Medical Services" when both exist.
+    Health and Medical Services" when both appear.
     """
     try:
         from ..models import Ministry
@@ -121,20 +154,20 @@ def suggest_ministry(text: str):
         logger.exception("LODGE_AUTOFILL | could not load ministries")
         return None
 
-    haystack = text[:MAX_CHARS].lower()
+    haystack = _normalise_org(text[:MAX_CHARS])
     best = None
     best_len = 0
     for ministry in ministries:
-        name = (ministry.name or "").strip()
-        if len(name) >= 6 and name.lower() in haystack and len(name) > best_len:
+        name = _normalise_org(ministry.name).strip()
+        if len(name) >= 6 and f" {name} " in haystack and len(name) > best_len:
             best, best_len = ministry, len(name)
     if best:
         return best
 
-    # Fall back to the code, which letterheads use on their own ("MoIA").
+    # Fall back to the code, which letterheads print on their own ("MoIA").
     for ministry in ministries:
-        code = (ministry.code or "").strip()
-        if len(code) >= 3 and re.search(rf"(?<![\w]){re.escape(code)}(?![\w])", text[:MAX_CHARS], re.I):
+        code = _normalise_org(ministry.code).strip()
+        if len(code) >= 3 and f" {code} " in haystack:
             return ministry
     return None
 
@@ -191,14 +224,21 @@ def suggest_title(text: str) -> str:
     """The subject line if the package labels one, else nothing.
 
     Guessing a title from the first bold-looking line gives the letterhead or
-    "REPUBLIC OF VANUATU" far more often than the subject, and a wrong title is
-    worse than an empty box the officer fills in.
+    "PUBLIC SERVICE COMMISSION" far more often than the subject, and a wrong
+    title is worse than an empty box the officer fills in.
     """
     head = text[:MAX_CHARS]
     m = _TITLE_LABEL.search(head)
     if not m:
         return ""
-    title = re.sub(r"\s+", " ", m.group("v")).strip(" .-–—:")
+    title = m.group("v").strip()
+    # Carry a wrapped subject onto one line.
+    if not title.endswith("."):
+        rest = head[m.end():].lstrip("\r\n")
+        nxt = rest.split("\n", 1)[0].strip() if rest else ""
+        if nxt and len(nxt) <= 120 and not _NEXT_LABEL.match(nxt):
+            title = f"{title} {nxt}"
+    title = re.sub(r"\s+", " ", title).strip(" .-\u2013\u2014:")
     return title[:200]
 
 
@@ -209,14 +249,19 @@ def read_package(*, file_path, original_name: str, today: date | None = None) ->
     found; a field the scan does not support is simply absent, so the form
     leaves it for the officer rather than filling it with a guess.
     """
-    from .document_extraction import local_ocr_text
+    from .document_extraction import local_ocr_text, pdf_text_with_ocr
 
     path = Path(file_path)
     if not path.is_file():
         return {}, "File not found on disk."
 
     try:
-        text = local_ocr_text(path, original_name)
+        if (original_name or "").lower().endswith(".pdf"):
+            text = pdf_text_with_ocr(
+                path, max_pages=AUTOFILL_PAGES, max_ocr_pages=AUTOFILL_PAGES,
+            )
+        else:
+            text = local_ocr_text(path, original_name)
     except Exception:
         logger.exception("LODGE_AUTOFILL | extraction failed for %s", original_name)
         return {}, "Could not read the scan."
