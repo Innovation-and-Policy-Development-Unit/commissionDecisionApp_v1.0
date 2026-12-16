@@ -153,7 +153,9 @@ export default function LodgeSignedPaper() {
         required
         placeholder="— Select agenda section —"
         value={form.agenda_category}
-        options={sections.filter(s => !s.isSpecial).map(s => ({ value: s.value, label: s.label.replace(/^\d+\.\s*/, '') }))}
+        options={sections
+          .filter(s => !s.isSpecial || s.value === 'matters_arising')
+          .map(s => ({ value: s.value, label: s.label.replace(/^\d+\.\s*/, '') }))}
         onChange={set('agenda_category')}
         error={errors.agenda_category}
       />

@@ -248,3 +248,57 @@ class LodgeSignedPaperCutoffTests(_LodgeBase):
             submission_id=res.data["id"], new_stage=WorkflowStage.FORWARDED_TO_COMMISSION,
         )
         self.assertIn("regardless of its submission cutoff", event.remarks)
+
+
+@override_settings(SECURE_SSL_REDIRECT=False, ALLOWED_HOSTS=["*"])
+class LodgeUnderMattersArisingTests(_LodgeBase):
+    """Matters Arising is a special section — meeting-only structure, hidden from
+    the lodge form and refused by the API. One exception: a signed package that
+    answers an item the Commission deferred belongs there, and the Secretary had
+    no way to lodge it.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.arising, _ = AgendaSection.objects.update_or_create(
+            code="matters_arising",
+            defaults={"label": "2. Matters Arising", "display_order": 2,
+                      "is_active": True, "is_special": True},
+        )
+        self.prelim, _ = AgendaSection.objects.update_or_create(
+            code="preliminaries",
+            defaults={"label": "1. Preliminaries & Endorsements", "display_order": 1,
+                      "is_active": True, "is_special": True},
+        )
+        self.client.force_authenticate(user=self.csu)
+
+    def test_a_paper_can_be_lodged_under_matters_arising(self):
+        res = self.client.post(
+            URL, self._payload(agenda_category="matters_arising"), format="multipart",
+        )
+        self.assertEqual(res.status_code, 201, res.content)
+        submission = Submission.objects.get(pk=res.data["id"])
+        self.assertEqual(submission.agenda_category, "matters_arising")
+        item = AgendaItem.objects.get(submission=submission)
+        self.assertEqual(item.category, "matters_arising")
+
+    def test_lodging_there_records_no_deferral(self):
+        """An AgendaDeferral means the Commission deferred this at a sitting.
+        That did not happen, so inventing one would put a deferral in the
+        register that never took place."""
+        from tracker.models import AgendaDeferral
+
+        before = AgendaDeferral.objects.count()
+        res = self.client.post(
+            URL, self._payload(agenda_category="matters_arising"), format="multipart",
+        )
+        self.assertEqual(res.status_code, 201, res.content)
+        self.assertEqual(AgendaDeferral.objects.count(), before)
+
+    def test_the_other_special_sections_are_still_refused(self):
+        """The exception is Matters Arising alone, not special sections at large."""
+        res = self.client.post(
+            URL, self._payload(agenda_category="preliminaries"), format="multipart",
+        )
+        self.assertEqual(res.status_code, 400, res.content)
+        self.assertIn("agenda_category", res.data)
