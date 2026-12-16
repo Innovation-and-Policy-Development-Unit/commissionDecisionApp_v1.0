@@ -364,7 +364,23 @@ _LABEL_RE = re.compile(
 _FORM_LINE_RE = re.compile(r"(?m)^(?P<lead>[ \t]*-?[ \t]*)(?P<key>[a-z][a-z0-9_]*)[ \t]*:[ \t]*(?P<v>[^\n]{2,80}?)[ \t]*$")
 _INITIALS_RE = re.compile(r"\b(?P<v>(?:[A-Z]\.\s?){1,3}[A-Z][a-z'’-]{2,})")
 
-_TOKEN_KINDS = ("PERSON", "EMAIL", "PHONE", "ID", "DOB", "ACCOUNT", "ADDRESS")
+# A job title and a post number identify a public servant about as well as the
+# name does — "the Senior Gambling Officer at [ORG_1]" is one person. Both
+# arrive under labels in the forms, so they are taken by their label rather
+# than guessed at.
+_POSITION_RE = re.compile(
+    r"(?i:\b(?:position(?:\s+title)?|post\s+title|substantive\s+position|designation|"
+    r"job\s+title|title\s+of\s+(?:the\s+)?post|occupying\s+the\s+post\s+of)\b)"
+    r"\s*[:\-]?\s*(?P<v>[^\n,;.]{3,60}?)(?=\s*(?:[\n,;.]|$))"
+)
+_POST_NUMBER_RE = re.compile(
+    r"(?i:\b(?:post|position)\s+(?:number|no\.?)\b|\bp\.?\s?no\.?\b)"
+    r"\s*[:\-]?\s*(?P<v>[A-Za-z0-9][A-Za-z0-9/\-]{0,19})"
+)
+# Form answers: "  - position_title: Senior Gambling Officer".
+_POSITION_KEY_RE = re.compile(r"(?:^|_)(?:position|post|designation|job)(?:_(?:title|name|no|number))?(?:$|_)")
+
+_TOKEN_KINDS = ("PERSON", "EMAIL", "PHONE", "ID", "DOB", "ACCOUNT", "ADDRESS", "ORG", "POSITION", "POSTNO")
 _TOKEN_RE = re.compile(r"\[(" + "|".join(_TOKEN_KINDS) + r")_(\d+)\]")
 
 # Words that look like names/usernames but must never be masked.
@@ -419,6 +435,8 @@ _NAMES_CACHE: dict = {"at": 0.0, "regex": None, "ver": -1}
 _NAMES_TTL = 300.0
 _VOCAB_CACHE: dict = {"at": 0.0, "words": None, "ver": -1}
 _VOCAB_TTL = 600.0
+_ORG_CACHE: dict = {"at": 0.0, "regex": None, "ver": -1}
+_ORG_TTL = 300.0
 
 # Layer 1 sources: (app_label.Model, fields holding a person's name).
 _NAME_FIELDS = (
@@ -511,6 +529,55 @@ def _known_name_strings() -> set[str]:
     return {n for n in names if n.lower() not in _STOPWORDS and n.lower() not in _COMMON_WORDS and len(n) >= 3}
 
 
+def _known_org_strings() -> set[str]:
+    """Ministry, department and unit names, plus ministry codes.
+
+    A single-word name that is also an ordinary word — a unit called
+    "Compliance", say — is left out on purpose. Masking it everywhere would
+    chew through sentences that have nothing to do with that unit, and the
+    result reads worse than it protects.
+    """
+    orgs: set[str] = set()
+
+    def _add(value) -> None:
+        text = re.sub(r"\s+", " ", str(value or "")).strip(" .,;:()")
+        if len(text) < 4:
+            return
+        if " " not in text and (text.lower() in _STOPWORDS or text.lower() in _COMMON_WORDS):
+            return
+        orgs.add(text)
+
+    try:
+        from ..models import Department, Ministry, Unit
+
+        for name, code in Ministry.objects.values_list("name", "code"):
+            _add(name)
+            _add(code)
+        for name in Department.objects.values_list("name", flat=True):
+            _add(name)
+        for name in Unit.objects.values_list("name", flat=True):
+            _add(name)
+    except Exception:
+        logger.exception("AI_PRIVACY | could not load organisation names")
+    return orgs
+
+
+def _orgs_regex():
+    """Organisations change about once a year, so the TTL carries them; the
+    shared version is honoured too so an admin save refreshes every process."""
+    now = time.monotonic()
+    ver = _shared_version()
+    if _ORG_CACHE["ver"] == ver and now - _ORG_CACHE["at"] < _ORG_TTL:
+        return _ORG_CACHE["regex"]
+    orgs = _known_org_strings()
+    regex = None
+    if orgs:
+        alt = "|".join(re.escape(n) for n in sorted(orgs, key=len, reverse=True))
+        regex = re.compile(rf"(?<![\w])(?:{alt})(?![\w])", re.IGNORECASE)
+    _ORG_CACHE.update(at=now, regex=regex, ver=ver)
+    return regex
+
+
 def _names_regex():
     now = time.monotonic()
     ver = _shared_version()
@@ -568,6 +635,7 @@ def clear_caches() -> None:
     _REF_CACHE.update(at=0.0, regex=None)
     _NAMES_CACHE.update(at=0.0, regex=None, ver=-1)
     _VOCAB_CACHE.update(at=0.0, words=None, ver=-1)
+    _ORG_CACHE.update(at=0.0, regex=None, ver=-1)
     _VERSION_CACHE.update(at=0.0)
 
 
@@ -737,6 +805,23 @@ class Masker:
 
         return _FORM_LINE_RE.sub(repl, text)
 
+    def _mask_position_form_answers(self, text: str) -> str:
+        """A form answer whose key names a post ("position_title: Senior Gambling
+        Officer", "post_number: 1234") is as identifying as the name beside it."""
+
+        def repl(m: re.Match) -> str:
+            key, value = m.group("key"), m.group("v")
+            if not _POSITION_KEY_RE.search(key):
+                return m.group(0)
+            if _TOKEN_RE.fullmatch(value.strip()):
+                return m.group(0)
+            kind = "POSTNO" if ("no" in key or "number" in key) else "POSITION"
+            start = m.start("v") - m.start(0)
+            whole = m.group(0)
+            return whole[:start] + self._token(kind, value) + whole[start + len(value):]
+
+        return _FORM_LINE_RE.sub(repl, text)
+
     def mask(self, text: str | None) -> str:
         if not text or not self.enabled:
             return text or ""
@@ -746,10 +831,20 @@ class Masker:
         out = self._sub_group(_VNPF_RE, "ID", out)
         out = self._sub_group(_ACCOUNT_RE, "ACCOUNT", out)
         out = self._sub_group(_EMPLOYEE_NO_RE, "ID", out)
+        out = self._sub_group(_POST_NUMBER_RE, "POSTNO", out)
         out = _ID_RE.sub(lambda m: self._token("ID", m.group(0)), out)
         out = _PHONE_RE.sub(lambda m: self._token("PHONE", m.group(0)), out)
         out = self._sub_group(_ADDRESS_RE, "ADDRESS", out)
         out = self._sub_group(_VILLAGE_RE, "ADDRESS", out, check=self._looks_like_name)
+        # Organisations and posts, before the name layers: a masked ministry can
+        # then never be read as a person's name, and the job title beside a name
+        # goes with it. "The Senior Gambling Officer at the Ministry of X" names
+        # one person as surely as the name does.
+        orgs = _orgs_regex()
+        if orgs is not None:
+            out = orgs.sub(lambda m: self._token("ORG", m.group(0)), out)
+        out = self._mask_position_form_answers(out)
+        out = self._sub_group(_POSITION_RE, "POSITION", out)
         # Layer 1 — names SCDMS knows.
         names = _names_regex()
         if names is not None:

@@ -324,7 +324,11 @@ class MaskingLayerTests(PrivacyTestBase):
         privacy.clear_caches()
         m, out = self.mask("Lisa Bulekone of Corporate Services Unit")
         self.assertNotIn("Bulekone", out)
-        self.assertIn("Corporate Services Unit", out)  # an organisation, not a person
+        # Until December 2026 an organisation was deliberately left in the clear.
+        # It is masked now: a ministry or unit names the case about as well as the
+        # person does. Still reversible — see the unmask below.
+        self.assertNotIn("Corporate Services Unit", out)
+        self.assertIn("[ORG_", out)
         self.assertEqual(m.unmask(out), "Lisa Bulekone of Corporate Services Unit")
 
     def test_admin_name_list_is_masked(self):
@@ -539,7 +543,9 @@ class FormAnswerMaskingTests(PrivacyTestBase):
         out = m.mask(text)
         for secret in ("1985-03-14", "123456", "0123 456 789", "E-2231", "VU123456", "Freswota", "5551234"):
             self.assertNotIn(secret, out)
-        self.assertIn("position_title: Director of Public Health", out)
+        # A job title identifies a public servant about as well as the name, so
+        # it is masked too (December 2026).
+        self.assertIn("position_title: [POSITION_", out)
         self.assertEqual(m.unmask(out), text)
 
     def test_person_form_answers_are_masked_before_the_name_list_refreshes(self):
@@ -549,6 +555,6 @@ class FormAnswerMaskingTests(PrivacyTestBase):
         out = m.mask(text)
         self.assertNotIn("Bebe", out)
         self.assertNotIn("Rosalie", out)
-        self.assertIn("department_name: Corporate Services Unit", out)
+        self.assertIn("department_name: [ORG_", out)
         self.assertEqual(m.leftovers(out), [])
         self.assertEqual(m.unmask(out), text)
