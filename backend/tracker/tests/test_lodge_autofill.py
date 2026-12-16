@@ -44,6 +44,17 @@ class SignedDateTests(TestCase):
     def test_no_date_suggests_nothing(self):
         self.assertIsNone(la.suggest_signed_on("No dates here at all."))
 
+    def test_a_date_with_no_signing_word_is_not_offered(self):
+        """Real papers (December 2026) front-load dates that are not the
+        signature: the sitting that first considered the matter, the day the
+        ministry submitted. An empty box beats the March sitting date."""
+        text = (
+            "The Commission, at its Meeting No. 06 held on 10 March 2026 and "
+            "continued on 13 March 2026, considered the placement.\n"
+            "Date Submitted to PSC by Ministry: 27 November 2026"
+        )
+        self.assertIsNone(la.suggest_signed_on(text, today=date(2026, 12, 16)))
+
 
 class MinistryMatchTests(TestCase):
     def setUp(self):
@@ -60,6 +71,14 @@ class MinistryMatchTests(TestCase):
     def test_a_code_matches_when_no_name_does(self):
         found = la.suggest_ministry("Letterhead: ZZ_LA1\nRef 12/2026")
         self.assertEqual(found, self.health)
+
+    def test_an_ampersand_in_the_scan_still_matches(self):
+        """Scans print "Lands & Natural Resources" where the register holds
+        "Lands and Natural Resources"."""
+        found = la.suggest_ministry(
+            "Department of Water Resources — Ministry of Lagoon Affairs & Marine Services."
+        )
+        self.assertEqual(found, self.health_full)
 
     def test_an_unknown_ministry_suggests_nothing(self):
         self.assertIsNone(la.suggest_ministry("From the Ministry of Atlantis."))
@@ -98,6 +117,28 @@ class TitleTests(TestCase):
     def test_a_labelled_subject_is_taken(self):
         text = "REPUBLIC OF VANUATU\nPUBLIC SERVICE COMMISSION\nSubject: Appointment of a Senior Officer\n"
         self.assertEqual(la.suggest_title(text), "Appointment of a Senior Officer")
+
+    def test_a_subject_matter_re_label_is_taken(self):
+        """A real PSC submission paper writes it "Subject matter RE:"."""
+        text = (
+            "PUBLIC SERVICE COMMISSION\nSUBMISSION PAPER\n"
+            "Subject matter RE: Request Approval for Acting Appointment.\n"
+        )
+        self.assertEqual(
+            la.suggest_title(text),
+            "Request Approval for Acting Appointment",
+        )
+
+    def test_a_subject_wrapped_onto_two_lines_is_joined(self):
+        text = (
+            "Subject: Outcome of the 3-Month Plan — Area Administrator\n"
+            "South Erromango — Mr. Joe Mete\n"
+            "BACKGROUND:\n"
+        )
+        self.assertEqual(
+            la.suggest_title(text),
+            "Outcome of the 3-Month Plan — Area Administrator South Erromango — Mr. Joe Mete",
+        )
 
     def test_an_unlabelled_package_suggests_no_title(self):
         """Guessing from the first bold line gives the letterhead far more
