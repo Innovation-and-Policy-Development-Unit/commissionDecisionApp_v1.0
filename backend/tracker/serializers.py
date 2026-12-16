@@ -80,6 +80,7 @@ from .rbac import (
     rbac_user_can_manage_users,
     rbac_user_can_regenerate_ai_brief,
     rbac_user_can_lodge_signed_paper,
+    rbac_user_can_manage_agenda,
     rbac_user_can_view_audit_log,
 )
 
@@ -268,6 +269,7 @@ class MeSerializer(serializers.ModelSerializer):
     can_view_audit_log  = serializers.SerializerMethodField()
     can_regenerate_ai_brief = serializers.SerializerMethodField()
     can_lodge_signed_paper = serializers.SerializerMethodField()
+    can_manage_agenda   = serializers.SerializerMethodField()
     intake_receptionist_enabled = serializers.SerializerMethodField()
     intake_hr_enabled = serializers.SerializerMethodField()
     ai_package_validation_enabled = serializers.SerializerMethodField()
@@ -297,6 +299,7 @@ class MeSerializer(serializers.ModelSerializer):
             "can_view_audit_log",
             "can_regenerate_ai_brief",
             "can_lodge_signed_paper",
+            "can_manage_agenda",
             "intake_receptionist_enabled",
             "intake_hr_enabled",
             "ai_package_validation_enabled",
@@ -342,6 +345,9 @@ class MeSerializer(serializers.ModelSerializer):
 
     def get_can_lodge_signed_paper(self, obj):
         return rbac_user_can_lodge_signed_paper(obj.user)
+
+    def get_can_manage_agenda(self, obj):
+        return rbac_user_can_manage_agenda(obj.user)
 
     def get_can_regenerate_ai_brief(self, obj):
         return rbac_user_can_regenerate_ai_brief(obj.user)

@@ -96,6 +96,7 @@ from .opsc_access import (
 from .rbac import (
     rbac_can_access_admin_panel,
     rbac_can_mutate_ministry_department,
+    rbac_user_can_manage_agenda,
     rbac_user_can_manage_roles,
     rbac_user_can_manage_users,
     rbac_user_can_view_audit_log,
@@ -11287,13 +11288,14 @@ class AgendaItemViewSet(viewsets.ModelViewSet):
     ).all()
     serializer_class = AgendaItemSerializer
 
-    _AGENDA_MANAGER_ROLES = {Role.PSC_SECRETARY, Role.SENIOR_ADMIN_OFFICER, Role.PSC_ADMIN}
-
     def _require_agenda_manager(self):
-        profile = _profile(self.request.user)
-        if profile.role not in self._AGENDA_MANAGER_ROLES:
+        # Secretariat roles, plus anyone holding `manage_agenda` in Role
+        # Definitions — a CSU Manager, typically. Submitting the agenda to
+        # the Chairman is a separate, Secretary-only action.
+        if not rbac_user_can_manage_agenda(self.request.user):
             raise PermissionDenied(
-                "Only PSC Secretary, Senior Admin Officer, or Admins can manage agenda items."
+                "Only the PSC Secretary, Senior Admin Officer, Admins, or a role "
+                "granted 'Manage Meeting Agenda' can manage agenda items."
             )
 
     def get_queryset(self):
@@ -11311,7 +11313,7 @@ class AgendaItemViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if not (user.is_superuser or user.is_staff):
             profile = _profile(user)
-            if profile.role not in self._AGENDA_MANAGER_ROLES:
+            if not rbac_user_can_manage_agenda(user):
                 if profile.role == Role.CHAIRPERSON:
                     qs = qs.filter(meeting__agenda_status__in=[
                         AgendaStatus.WITH_CHAIRMAN, AgendaStatus.CIRCULATED,
@@ -11353,9 +11355,10 @@ class AgendaItemViewSet(viewsets.ModelViewSet):
         instance.delete()
 
     def perform_create(self, serializer):
-        profile = _profile(self.request.user)
-        if profile.role not in {Role.PSC_SECRETARY, Role.SENIOR_ADMIN_OFFICER, Role.PSC_ADMIN}:
-            raise PermissionDenied("Only PSC Secretary, Senior Admin Officer, or Admins can manage agenda items.")
+        # Its own inlined copy of the role set, separate from
+        # _require_agenda_manager() used by perform_update/perform_destroy.
+        # Adding an item is the same authority as editing one.
+        self._require_agenda_manager()
 
         meeting    = serializer.validated_data["meeting"]
         submission = serializer.validated_data["submission"]

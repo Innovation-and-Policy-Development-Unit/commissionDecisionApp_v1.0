@@ -701,7 +701,7 @@ class Command(BaseCommand):
     _UNENFORCED_PERMISSION_CODES = frozenset({
         "create_submission", "edit_submission", "export_submissions",
         "transition_workflow", "assess_submission", "forward_commission",
-        "record_decision", "manage_agenda", "manage_notifications",
+        "record_decision", "manage_notifications",
         "feedback_respond", "feedback_configure", "view_dashboard",
     })
 

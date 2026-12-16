@@ -177,6 +177,11 @@ def agenda_content_visible_to(user: User, agenda_status: str) -> bool:
     role = profile_role(user)
     if role in AGENDA_MANAGER_ROLES:
         return True
+    # A role granted `manage_agenda` (a CSU Manager, typically) edits the
+    # draft, so it must be able to read it too.
+    from .rbac import rbac_user_has_permission
+    if rbac_user_has_permission(user, "manage_agenda"):
+        return True
     if role == Role.CHAIRPERSON:
         return agenda_status in (AgendaStatus.WITH_CHAIRMAN, AgendaStatus.CIRCULATED)
     return agenda_status == AgendaStatus.CIRCULATED

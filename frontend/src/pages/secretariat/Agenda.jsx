@@ -457,6 +457,11 @@ export default function Agenda() {
   // edit the agenda's content (canManageAgenda below); only the Secretary
   // submits it to the Chairman, who then endorses it.
   // The Deputy Secretary may send the draft to the Chairman, but cannot edit it (readOnly below).
+  // Any other role granted 'Manage Meeting Agenda' in Role Definitions — a CSU
+  // Manager, typically — edits the draft too, via can_manage_agenda. That
+  // permission existed in the admin UI long before anything read it; it is
+  // enforced from backend rbac_user_can_manage_agenda() now. Editing is not
+  // submitting: isSecretary below still gates the Chairman handoff.
   const isSecretary        = ['psc_secretary', 'deputy_secretary', 'psc_admin'].includes(role) || isAdminUser
   const isChairperson      = ['chairperson', 'psc_admin'].includes(role) || isAdminUser
   const canSittingPack = isAdminUser || [
@@ -465,7 +470,7 @@ export default function Agenda() {
   ].includes(role)
   // Everyone else within OPSC (unit managers, principals, officers…) is a
   // read-only viewer who may only see Chairman-endorsed / circulated agendas.
-  const canManageAgenda = isSecretaryOrAdmin
+  const canManageAgenda = isSecretaryOrAdmin || Boolean(user?.can_manage_agenda)
   const isCommissionMember = ['psc_commissioner', 'chairperson'].includes(role)
 
   // ── Render helpers ───────────────────────────────────────────────────────
