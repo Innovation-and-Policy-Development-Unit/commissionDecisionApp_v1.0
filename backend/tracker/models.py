@@ -962,10 +962,25 @@ class AgendaCirculationReceipt(models.Model):
     )
     notified_at = models.DateTimeField(auto_now_add=True)
     viewed_at = models.DateTimeField(null=True, blank=True)
+    # The emailed copy is tracked apart from the in-app notice: this host loses
+    # outbound connections for hours at a time (most evenings), and a send that
+    # never left must be visible and retried rather than assumed delivered.
+    email_sent_at = models.DateTimeField(null=True, blank=True)
+    email_attempts = models.PositiveSmallIntegerField(default=0)
+    email_error = models.CharField(max_length=300, blank=True, default="")
 
     class Meta:
         unique_together = ("meeting", "recipient")
         ordering = ["meeting_id", "recipient_id"]
+
+    @property
+    def email_state(self) -> str:
+        """sent | failed | pending — what to show the Secretary."""
+        if self.email_sent_at:
+            return "sent"
+        if self.email_attempts:
+            return "failed"
+        return "pending"
 
     def __str__(self):
         state = "viewed" if self.viewed_at else "notified"

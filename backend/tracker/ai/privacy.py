@@ -46,6 +46,7 @@ KEY_IMAGES = "AI_SEND_DOCUMENT_IMAGES"
 KEY_BLOCK_SENSITIVE = "AI_BLOCK_SENSITIVE_CASES"
 KEY_DISABLED_FEATURES = "AI_DISABLED_FEATURES"
 KEY_EXTRA_NAMES = "AI_EXTRA_NAMES"          # admin list of names to mask
+KEY_EXTRA_VOCABULARY = "AI_EXTRA_VOCABULARY"  # admin list of words that are NOT names
 KEY_BLOCK_UNMASKED = "AI_BLOCK_UNMASKED_NAMES"  # refuse calls with possible unmasked names
 KEY_DRY_RUN = "AI_DRY_RUN"                # build and record requests but never send them
 KEY_LOG_OUTBOUND = "AI_LOG_OUTBOUND"      # keep a record of what each request sent
@@ -395,6 +396,15 @@ _STOPWORDS = {
 # and 4 so that "Dear Director General" or "Public Service Commission" are not
 # taken for names. The UI translations, organisation names in the database and
 # the text's own lower-case words extend this at run time.
+#
+# The second block is the vocabulary of a scanned PSC form — job titles, pay
+# and leave terms, the labels down the side of a establishment or appointment
+# paper. Without it layer 4 read "Highest Qualification", "Messenger Driver"
+# and "Accrued Severance Entitlement" as people, and refused the brief for 30
+# of 44 papers. The trade is deliberate and already documented at the top of
+# this module: a surname that is itself an ordinary word ("Driver") is one
+# unknown word short of being flagged here, and is caught by the layers that
+# know SCDMS's own people, form fields, titles and labels instead.
 _COMMON_WORDS = set("""
 a about above according act acting action actions additional administration administrative admin
 advice affairs after against agency agenda agreement agriculture all allowance also amendment an and
@@ -428,12 +438,41 @@ supervisor support tafea tanna team technical temporary term terms the their thi
 torba total trade training transfer transport travel treasury tuesday under unit units update urgent
 vacancy vanuatu vila village visa vocational water wednesday week which with women work works year
 yes youth
+accrued acquittal activity actual add additionally address adjustment advertised advertisement age
+allowances amount amounts annum applied apply appointing arrangement arrears assistance attached
+attendance australian available balance basic benefit benefits bond bonus breach candidate candidates
+capacity certified cessation chart claim clerical commencement commenced competency completed
+completion compliance conduct confirmation contract contracted contribution cost costs criteria
+current date dates day days deduction department deputy description designation diploma director
+disciplinary discipline dismissal driver due duties duty education effective eligibility eligible
+employee employer employment end endorsed engagement entitlement entitlements essential established
+establishment evidence examination executive existing expenditure experience expiry extension female
+field finance financial first fiscal following form former forms full function functions gazette
+general grade gross gratuity group guidelines health held highest hours house housing human identity
+immigration increment indicate information institute institution insurance interview job justification
+knowledge label labour leave letter level licence line list local location machine maintenance male
+management manager married matter maximum medical meeting member members memo minimum minister ministry
+month monthly name national nature net new notice number objective obligation office officer official
+operational order organisation organisational other outcome overtime page paid part particulars party
+pay payment pending pension period permanent person personal personnel place plan please policy
+portfolio position post posts preferred present previous principal prior private probation procedure
+procedures process procurement professional programme project promotion proposal proposed provided
+provision public purpose qualifications quarter range rank rate rates reason reasons receipt received
+recommendation recommended record records recruitment reference referral refund region register
+registration regulation regulations relevant remuneration rename report reports representative request
+requested requirement requirements resource responsibilities responsibility result results resume
+return returns role salaries sample scale school schools scope seniority serve served severance sex
+signature signed skills social specialist specified staffing standing start statutory step stop
+subdivision subsequent substantive successful summary superannuation supervision supply surname
+suspension table tally task tasks tax teacher teaching tenure termination tertiary time total trainee
+transferred type unit university unserved vacant valid value various verification wage wages welfare
+whether within without worker working written years zone
 mr mrs ms miss mme mlle dr fr rev reverend elder father sister monsieur madame
 """.split())
 
 _NAMES_CACHE: dict = {"at": 0.0, "regex": None, "ver": -1}
 _NAMES_TTL = 300.0
-_VOCAB_CACHE: dict = {"at": 0.0, "words": None, "ver": -1}
+_VOCAB_CACHE: dict = {"at": 0.0, "words": None, "base": None, "ver": -1}
 _VOCAB_TTL = 600.0
 _ORG_CACHE: dict = {"at": 0.0, "regex": None, "ver": -1}
 _ORG_TTL = 300.0
@@ -478,6 +517,22 @@ def extra_names() -> list[str]:
     """Names an administrator has listed for masking (one per line or comma-separated)."""
     raw = _setting(KEY_EXTRA_NAMES, "") or ""
     return [n.strip() for n in re.split(r"[\n,;]+", raw) if n.strip()]
+
+
+def extra_vocabulary() -> list[str]:
+    """Words an administrator has listed as ordinary words, not names.
+
+    Layer 4 flags runs of capitalised words it cannot account for, and scanned
+    PSC forms are full of them: job titles and form labels such as "Highest
+    Qualification", "Messenger Driver" or "Salary Grade" read exactly like a
+    person's name to a rule that only knows which words are ordinary. Listing
+    them here tells the detector they are ordinary words, which is the opposite
+    of listing them as names to mask — a name's words are *dropped* from the
+    vocabulary, so masking a job title would make the detector fire on every
+    other paper that uses those words, and blank them out of the briefs.
+    """
+    raw = _setting(KEY_EXTRA_VOCABULARY, "") or ""
+    return [w.strip() for w in re.split(r"[\n,;]+", raw) if w.strip()]
 
 
 def _known_name_strings() -> set[str]:
@@ -573,7 +628,7 @@ def _orgs_regex():
     regex = None
     if orgs:
         alt = "|".join(re.escape(n) for n in sorted(orgs, key=len, reverse=True))
-        regex = re.compile(rf"(?<![\w])(?:{alt})(?![\w])", re.IGNORECASE)
+        regex = re.compile(rf"(?<![A-Za-z0-9])(?:{alt})(?![A-Za-z0-9])", re.IGNORECASE)
     _ORG_CACHE.update(at=now, regex=regex, ver=ver)
     return regex
 
@@ -587,17 +642,45 @@ def _names_regex():
     regex = None
     if names:
         alt = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
-        regex = re.compile(rf"(?<![\w])(?:{alt})(?![\w])", re.IGNORECASE)
+        # Letters and digits either side, not \w: an underscore is a word
+        # character, so \b put no boundary between a name and what followed it
+        # in a file name, and "Request for Leave Payout for Jack Lowane_MTC"
+        # went out with the name in it although it was on the mask list.
+        regex = re.compile(rf"(?<![A-Za-z0-9])(?:{alt})(?![A-Za-z0-9])", re.IGNORECASE)
     _NAMES_CACHE.update(at=now, regex=regex, ver=ver)
     return regex
 
 
+def base_vocabulary() -> set[str]:
+    """Alias kept for callers that mean "the vocabulary, uninfluenced by the
+    names list" — nothing takes words out of it any more; see ``_vocabulary``."""
+    return _vocabulary()
+
+
 def _vocabulary() -> set[str]:
-    """Lower-case words that are not names: built-ins, UI text and organisation names."""
+    """Lower-case words that are not names: built-ins, UI text and organisation names.
+
+    Every word of every listed name used to be struck out of this set, on the
+    reasoning that a name is a name even where it is also an ordinary word.
+    The cost was out of all proportion: the list is built one refused brief at
+    a time from whatever the refusal named, and on a scanned PSC form that is
+    usually a person welded to the labels around them — "Minnie Kumbahnetes
+    Position Title Corrections Officers Department Correctional Ministry
+    Youth". Each such entry took "position", "title", "officers", "department",
+    "ministry" and "youth" out of the ordinary-word vocabulary for every paper
+    in the system, so the detector fired on more and more papers and each new
+    refusal added more labels. By December 2026 that had blocked the brief for
+    30 of 44 papers.
+
+    Nothing is lost by leaving the set alone: a listed name is masked by the
+    names rule before layer 4 ever looks at the text, so it cannot be a
+    leftover. The discard only ever helped with unlisted variants of a listed
+    name, and it cost the vocabulary itself.
+    """
     now = time.monotonic()
     ver = _shared_version()
     if (
-        _VOCAB_CACHE["words"] is not None
+        _VOCAB_CACHE.get("words") is not None
         and _VOCAB_CACHE["ver"] == ver
         and now - _VOCAB_CACHE["at"] < _VOCAB_TTL
     ):
@@ -622,11 +705,9 @@ def _vocabulary() -> set[str]:
                 words.update(w.lower() for w in re.findall(r"[A-Za-z][a-z'’]+", name or ""))
     except Exception:
         logger.exception("AI_PRIVACY | could not read organisation names for the vocabulary")
-    # A name an admin listed is a name even if it is also an ordinary word elsewhere.
-    for name in extra_names():
-        for part in name.split():
-            words.discard(part.lower())
-    _VOCAB_CACHE.update(at=now, words=words, ver=ver)
+    for phrase in extra_vocabulary():
+        words.update(w.lower() for w in re.findall(r"[A-Za-z][a-z'’]+", phrase))
+    _VOCAB_CACHE.update(at=now, words=words, base=words, ver=ver)
     return words
 
 
@@ -634,7 +715,7 @@ def clear_caches() -> None:
     """Drop this process's caches. Use ``bump_caches`` to reach every process."""
     _REF_CACHE.update(at=0.0, regex=None)
     _NAMES_CACHE.update(at=0.0, regex=None, ver=-1)
-    _VOCAB_CACHE.update(at=0.0, words=None, ver=-1)
+    _VOCAB_CACHE.update(at=0.0, words=None, base=None, ver=-1)
     _ORG_CACHE.update(at=0.0, regex=None, ver=-1)
     _VERSION_CACHE.update(at=0.0)
 
@@ -741,6 +822,82 @@ def add_extra_names(names: Iterable[str]) -> list[str]:
     if added:
         bump_caches()
     return added
+
+
+def add_extra_vocabulary(words: Iterable[str]) -> list[str]:
+    """Add phrases to the administrator's 'Words that are not names' list.
+
+    Same read-modify-write and cache bump as ``add_extra_names``; the two lists
+    pull in opposite directions, so a phrase already listed as a name is left
+    alone here rather than being quietly contradicted.
+    """
+    from django.db import transaction
+
+    from ..models import SystemSetting
+
+    named = {n.lower() for n in extra_names()}
+    cleaned: list[str] = []
+    for raw in words:
+        word = re.sub(r"\s+", " ", str(raw or "")).strip(" \t,.;:")
+        if word and word.lower() not in named and word not in cleaned:
+            cleaned.append(word)
+    if not cleaned:
+        return []
+
+    with transaction.atomic():
+        setting, _ = SystemSetting.objects.select_for_update().get_or_create(key=KEY_EXTRA_VOCABULARY)
+        existing = [w.strip() for w in re.split(r"[\n,;]+", setting.value or "") if w.strip()]
+        known = {w.lower() for w in existing}
+        added = [w for w in cleaned if w.lower() not in known]
+        if added:
+            setting.value = "\n".join(existing + added)
+            setting.save()
+    if added:
+        bump_caches()
+    return added
+
+
+def replace_extra_names(names: Iterable[str]) -> None:
+    """Rewrite the 'Names to mask' list wholesale (used when tidying it)."""
+    from ..models import SystemSetting
+
+    cleaned: list[str] = []
+    for raw in names:
+        name = re.sub(r"\s+", " ", str(raw or "")).strip(" \t,.;:")
+        if name and name.lower() not in {n.lower() for n in cleaned}:
+            cleaned.append(name)
+    setting, _ = SystemSetting.objects.get_or_create(key=KEY_EXTRA_NAMES)
+    setting.value = "\n".join(cleaned)
+    setting.save()
+    bump_caches()
+
+
+def tidy_extra_names(*, corpus: Iterable[str], min_papers: int = 3) -> dict:
+    """Take the form labels back out of 'Names to mask'.
+
+    The list is added to one refused brief at a time, and what gets added is
+    whatever the refusal named — on a scanned form that is usually a person
+    welded to the labels around them, or no person at all ("Accrued Leave
+    Payouts", "Corrections Officers", "Department Department"). Every word of
+    a listed name stops counting as an ordinary word, so each of those entries
+    makes the detector fire on more papers, and blanks ordinary words out of
+    the briefs that do get through.
+
+    Returns what moved, and changes nothing until the caller is happy: pass
+    ``apply=False``-style use by reading the dict and discarding it.
+    """
+    listed = extra_names()
+    # Entries are left exactly as the administrator wrote them: an entry that
+    # names a person stays whole, because trimming it down to the part this
+    # rule cannot account for ("Kalo Ben" to "Kalo") would quietly stop
+    # masking the rest of their name. Only entries with no person in them at
+    # all are moved.
+    kept, moved = classify_candidates(
+        listed, corpus=corpus, min_papers=min_papers, vocab=base_vocabulary(), trim=False,
+    )
+    unchanged = [n for n in listed if n in kept]
+    trimmed = [n for n in kept if n not in listed]
+    return {"keep": kept, "move_to_vocabulary": moved, "unchanged": unchanged, "trimmed": trimmed}
 
 
 class Masker:
@@ -952,6 +1109,69 @@ def blocked_name_candidates(*texts: str) -> list[str]:
             if name not in found:
                 found.append(name)
     return found
+
+
+def classify_candidates(
+    candidates: Iterable[str], *, corpus: Iterable[str], min_papers: int = 3,
+    vocab: set[str] | None = None, trim: bool = True,
+) -> tuple[list[str], list[str]]:
+    """Split blocked candidates into (names to mask, words that are not names).
+
+    Layer 4 cannot tell "Norry Esau" from "Highest Qualification": both are
+    runs of capitalised words it has no vocabulary for. Going through them by
+    hand is fine for one paper and hopeless for sixty, so this reads the answer
+    off the corpus the papers themselves make up:
+
+    * a word written in lower case somewhere in the corpus is an ordinary word
+      — nobody writes a person's name that way in the middle of a sentence;
+    * a word that recurs, capitalised, across ``min_papers`` or more different
+      papers is a form label or a job title, not somebody who happens to appear
+      in all of them.
+
+    A phrase is a name unless every word that layer 4 could not account for
+    clears one of those two tests, so the doubtful case is always masked.
+    """
+    vocab = _vocabulary() if vocab is None else vocab
+    lowercase_anywhere: set[str] = set()
+    papers_with_word: dict[str, int] = {}
+    for text in corpus:
+        if not text:
+            continue
+        lowercase_anywhere.update(re.findall(r"\b[a-z][a-z'’]+\b", text))
+        for word in {w.lower() for w in re.findall(r"\b[A-Z][a-zA-Z'’]+\b", text)}:
+            papers_with_word[word] = papers_with_word.get(word, 0) + 1
+
+    def _ordinary(word: str) -> bool:
+        low = word.lower().strip("'’")
+        if low in vocab or low in lowercase_anywhere:
+            return True
+        return papers_with_word.get(low, 0) >= min_papers
+
+    names: list[str] = []
+    not_names: list[str] = []
+    for phrase in candidates:
+        phrase = (phrase or "").strip()
+        if not phrase:
+            continue
+        words = phrase.split()
+        carries = [
+            i for i, w in enumerate(words)
+            if len(w) >= 3 and w.lower().strip("'’") not in vocab and not _ordinary(w)
+        ]
+        if not carries:
+            if phrase not in not_names:
+                not_names.append(phrase)
+            continue
+        # Trim the form labels off each end and keep the name itself. A
+        # candidate off a scanned form is often a name welded to the labels
+        # around it ("Chris Hari Minist Date Received"), and masking the whole
+        # phrase would drop "date" and "received" from the ordinary-word
+        # vocabulary for every other paper. Words between the first and last
+        # unaccounted-for word stay, so "Anjoy Aru Ben Fred" is not cut down.
+        kept = " ".join(words[carries[0]: carries[-1] + 1]) if trim else phrase
+        if kept not in names:
+            names.append(kept)
+    return names, not_names
 
 
 def preview(text: str) -> dict:

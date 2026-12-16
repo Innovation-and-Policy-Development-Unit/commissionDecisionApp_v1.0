@@ -365,6 +365,15 @@ def send_templated_email(
 
     ``attachments`` is an optional list of ``(filename, content, mimetype)``
     tuples (e.g. an agenda PDF) attached to the outgoing message.
+
+    Returns True only when the relay actually accepted the message, and False
+    on any failure — it never raises, whatever ``fail_silently`` says, so the
+    flag is kept only for the callers that still pass it. The send itself is
+    always made with ``fail_silently=False`` so a refusal, a DNS failure or a
+    connection timeout surfaces here instead of being swallowed inside Django's
+    SMTP backend. It used to be passed straight through, which on this host —
+    where outbound connections drop for hours at a time — meant a send that
+    never left was reported to the caller as delivered.
     """
     if not to:
         return False
@@ -405,11 +414,17 @@ def send_templated_email(
             "Auto-Submitted": "auto-generated",
             "X-Auto-Response-Suppress": "All",
         }
-        msg.send(fail_silently=fail_silently)
-        return True
+        # Never fail_silently here: a swallowed failure returns 0 and used to be
+        # reported to the caller as a successful send.
+        sent = msg.send(fail_silently=False)
     except Exception as exc:
-        logger.exception("Failed to send templated email %s to %s: %s", slug, recipients, exc)
+        logger.error("EMAIL_SEND_FAILED | slug=%s | to=%s | %s", slug, recipients, exc, exc_info=True)
         return False
+
+    if not sent:
+        logger.error("EMAIL_NOT_ACCEPTED | slug=%s | to=%s | relay accepted no message", slug, recipients)
+        return False
+    return True
 
 
 _EMAIL_TEMPLATE_BASE_FIELDS = [

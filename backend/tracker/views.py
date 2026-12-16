@@ -10916,6 +10916,12 @@ class MeetingViewSet(viewsets.ModelViewSet):
                 "name": r.recipient.get_full_name() or r.recipient.username,
                 "notified_at": r.notified_at,
                 "viewed_at": r.viewed_at,
+                # Whether their emailed copy actually left the building: the
+                # in-app notice always lands, the email depends on a relay this
+                # host cannot always reach.
+                "email_state": r.email_state,
+                "email_sent_at": r.email_sent_at,
+                "email_error": r.email_error,
             }
             for r in receipts
         ]
@@ -10923,6 +10929,63 @@ class MeetingViewSet(viewsets.ModelViewSet):
             "recipients": rows,
             "notified_count": len(rows),
             "viewed_count": sum(1 for r in rows if r["viewed_at"]),
+            "email_sent_count": sum(1 for r in rows if r["email_state"] == "sent"),
+            "email_pending_count": sum(1 for r in rows if r["email_state"] == "pending"),
+            "email_failed_count": sum(1 for r in rows if r["email_state"] == "failed"),
+        })
+
+    @action(detail=True, methods=["post"], url_path="resend-circulation-email")
+    def resend_circulation_email(self, request, pk=None):
+        """Queue the agenda email again for members whose copy never went out.
+
+        The in-app notice and the receipt are left alone — this is only the
+        emailed copy, for the evenings when the relay is unreachable and the
+        retries run out before anyone notices. `all=true` re-sends to every
+        recipient, for when a member says nothing arrived even though the
+        relay accepted it."""
+        from .tasks import queue_agenda_circulation_email
+
+        meeting = self.get_object()
+        profile = _profile(request.user)
+        if profile.role not in {
+            Role.PSC_SECRETARY, Role.DEPUTY_SECRETARY, Role.SENIOR_ADMIN_OFFICER, Role.CHAIRPERSON, Role.PSC_ADMIN,
+        }:
+            raise PermissionDenied("You do not have access to agenda circulation status.")
+        if meeting.agenda_status != AgendaStatus.CIRCULATED:
+            return Response({"detail": "This agenda has not been circulated yet."}, status=400)
+
+        everyone = str(request.data.get("all", "")).lower() in {"1", "true", "yes"}
+        receipts = meeting.circulation_receipts.select_related("recipient")
+        if not everyone:
+            receipts = receipts.filter(email_sent_at__isnull=True)
+
+        queued = 0
+        skipped_no_email = 0
+        for receipt in receipts:
+            if not (receipt.recipient.email or "").strip():
+                skipped_no_email += 1
+                continue
+            queue_agenda_circulation_email(meeting.id, receipt.recipient_id)
+            queued += 1
+
+        _security_log.info(
+            "AGENDA_CIRCULATION_EMAIL_RESENT | meeting=%s | actor=%s | queued=%d | all=%s",
+            meeting.reference_number, request.user.username, queued, everyone,
+        )
+        if not queued:
+            return Response({
+                "detail": (
+                    "Every member with an email address already has their copy."
+                    if not skipped_no_email
+                    else "No recipient has an email address on their account."
+                ),
+                "queued": 0,
+                "no_email_count": skipped_no_email,
+            })
+        return Response({
+            "detail": f"Queued the agenda email again for {queued} member(s).",
+            "queued": queued,
+            "no_email_count": skipped_no_email,
         })
 
     @action(detail=True, methods=["get"], url_path="previous")
@@ -11286,6 +11349,15 @@ class AgendaItemViewSet(viewsets.ModelViewSet):
         "meeting", "submission", "submission__form_category", "submission__ministry",
     ).all()
     serializer_class = AgendaItemSerializer
+    # An agenda is one list, not a page of one: the Agenda page, the Sitting
+    # Pack and the readiness count all want the whole sitting, and the PDF is
+    # rendered server-side from the full queryset. Under the project's default
+    # page size of 50 that only mattered while the agenda was capped at 30
+    # items; raising the cap to 200 on 16 Dec 2026 immediately produced a
+    # 67-item sitting whose page showed "Items: 50 / 200" and whose Sitting
+    # Pack would have hidden every item past the fiftieth, while the exported
+    # PDF carried all 67. The cap keeps the response bounded.
+    pagination_class = None
 
     _AGENDA_MANAGER_ROLES = {Role.PSC_SECRETARY, Role.SENIOR_ADMIN_OFFICER, Role.PSC_ADMIN}
 
@@ -11544,8 +11616,8 @@ class APIKeyViewSet(viewsets.ModelViewSet):
 # Settings that change what the AI masking layer hides or blocks on. Saving one
 # has to reach every process, not just the one that served the request.
 _AI_MASKING_SETTING_KEYS = frozenset({
-    "AI_EXTRA_NAMES", "AI_BLOCK_UNMASKED_NAMES", "AI_MASK_PERSONAL_DATA",
-    "AI_BLOCK_SENSITIVE_CASES",
+    "AI_EXTRA_NAMES", "AI_EXTRA_VOCABULARY", "AI_BLOCK_UNMASKED_NAMES",
+    "AI_MASK_PERSONAL_DATA", "AI_BLOCK_SENSITIVE_CASES",
 })
 
 

@@ -7,7 +7,7 @@ the machine.
 from unittest import mock
 
 from django.contrib.auth.models import User
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from tracker.ai import claude_client, privacy
@@ -485,6 +485,9 @@ class OutboundRecordTests(PrivacyTestBase):
         self.assertEqual(self.records(), [])
 
 
+# SECURE_SSL_REDIRECT is on by default, so these API calls answer 301 unless
+# the test turns it off, as every other API test file here does.
+@override_settings(SECURE_SSL_REDIRECT=False, ALLOWED_HOSTS=["*"])
 class OutboundApiTests(PrivacyTestBase):
     def setUp(self):
         super().setUp()
