@@ -12,7 +12,7 @@
  *   N. [Item]  …
  *   [Signature block]
  */
-import { useEffect, useState, useMemo, useRef, Fragment } from 'react'
+import { useEffect, useState, useMemo, useRef, useCallback, Fragment } from 'react'
 import FlyingAgendaPanel from '../../components/meeting/FlyingAgendaPanel'
 import PageHeader from '../../components/shared/PageHeader'
 import Modal from '../../components/shared/Modal'
@@ -29,7 +29,7 @@ import {
   Plus, X, RefreshCw, Printer, Check, Tag, Search,
   ChevronUp, ChevronDown, AlertCircle, ClipboardList,
   Send, ThumbsUp, ChevronsRight, Tablet, LayoutGrid, StickyNote,
-  FileDown, Users, Eye, Mail, MapPin, Clock,
+  FileDown, Users, Eye, Mail, MailWarning, AlertTriangle, MapPin, Clock,
 } from 'lucide-react'
 import { useAgendaSections } from '../../hooks/useAgendaSections'
 import AgendaReadinessChip, { computeReadiness } from '../../components/shared/AgendaReadinessChip'
@@ -76,6 +76,7 @@ export default function Agenda() {
   const [circulatePreviewLoading, setCirculatePreviewLoading] = useState(false)
   const [circulationStatus, setCirculationStatus]         = useState(null)
   const [circulationStatusOpen, setCirculationStatusOpen] = useState(false)
+  const [resendingCirculation, setResendingCirculation]   = useState(false)
   const [searchQuery, setSearchQuery]   = useState('')
 
   const [form, setForm] = useState({
@@ -486,17 +487,44 @@ export default function Agenda() {
 
   // Secretary/Chairperson: who has actually opened a circulated agenda ahead
   // of the sitting, not just that an email went out.
+  const canSeeCirculationStatus = isSecretaryOrAdmin || isChairperson
+
+  const loadCirculationStatus = useCallback(async () => {
+    if (!selectedId || agendaStatus !== 'circulated' || !canSeeCirculationStatus) return null
+    try {
+      const r = await api.get(`/meetings/${selectedId}/circulation-status/`)
+      return r.data
+    } catch {
+      return null
+    }
+  }, [selectedId, agendaStatus, canSeeCirculationStatus])
+
   useEffect(() => {
-    if (!selectedId || agendaStatus !== 'circulated' || !(isSecretaryOrAdmin || isChairperson)) {
+    if (!selectedId || agendaStatus !== 'circulated' || !canSeeCirculationStatus) {
       setCirculationStatus(null)
       return undefined
     }
     let cancelled = false
-    api.get(`/meetings/${selectedId}/circulation-status/`)
-      .then(r => { if (!cancelled) setCirculationStatus(r.data) })
-      .catch(() => { if (!cancelled) setCirculationStatus(null) })
+    loadCirculationStatus().then(data => { if (!cancelled) setCirculationStatus(data) })
     return () => { cancelled = true }
-  }, [selectedId, agendaStatus, isSecretaryOrAdmin, isChairperson])
+  }, [selectedId, agendaStatus, canSeeCirculationStatus, loadCirculationStatus])
+
+  // The emailed copy can fail long after the agenda is marked circulated (the
+  // relay is unreachable most evenings), so the Secretary can send it again
+  // for whoever is still missing it.
+  const resendCirculationEmail = useCallback(async () => {
+    if (!selectedId) return
+    setResendingCirculation(true)
+    try {
+      const r = await api.post(`/meetings/${selectedId}/resend-circulation-email/`)
+      toast.success(r.data?.detail || '')
+      setCirculationStatus(await loadCirculationStatus())
+    } catch (err) {
+      toast.error(err.response?.data?.detail || t('agenda.toast_resend_circulation_failed'))
+    } finally {
+      setResendingCirculation(false)
+    }
+  }, [selectedId, loadCirculationStatus, t])
 
   // Commission member/Chairperson: record that this circulated agenda was
   // opened (best-effort, no UI feedback needed).
@@ -692,10 +720,12 @@ export default function Agenda() {
               failMsg: t('agenda.toast_submit_failed'),
             })}
             onApprove={openCirculateModal}
-            canSeeCirculationStatus={isSecretaryOrAdmin || isChairperson}
+            canSeeCirculationStatus={canSeeCirculationStatus}
             circulationStatus={circulationStatus}
             circulationStatusOpen={circulationStatusOpen}
             onToggleCirculationStatus={() => setCirculationStatusOpen(o => !o)}
+            onResendCirculationEmail={resendCirculationEmail}
+            resendingCirculation={resendingCirculation}
           />
         )}
         {/* The Secretary opens the flying agenda here, once the agenda is
@@ -1147,6 +1177,7 @@ const WORKFLOW_STEPS = [
 function AgendaWorkflowBar({
   status, isCompleted, isSecretary, isChairperson, busy, onSubmit, onApprove,
   canSeeCirculationStatus, circulationStatus, circulationStatusOpen, onToggleCirculationStatus,
+  onResendCirculationEmail, resendingCirculation,
 }) {
   const { t } = useTranslation()
   const currentIdx = WORKFLOW_STEPS.findIndex(s => s.key === status)
@@ -1221,13 +1252,19 @@ function AgendaWorkflowBar({
           status={circulationStatus}
           open={circulationStatusOpen}
           onToggle={onToggleCirculationStatus}
+          onResend={onResendCirculationEmail}
+          resending={resendingCirculation}
         />
       )}
     </div>
   )
 }
 
-function CirculationStatusPanel({ status, open, onToggle }) {
+/** Who has opened the circulated agenda — and, separately, whose emailed copy
+ *  actually left the building. The in-app notice always lands; the email goes
+ *  through a relay this host cannot always reach, so an undelivered copy is
+ *  shown rather than assumed sent, and can be sent again from here. */
+function CirculationStatusPanel({ status, open, onToggle, onResend, resending }) {
   const { t } = useTranslation()
   if (!status) {
     return (
@@ -1236,7 +1273,13 @@ function CirculationStatusPanel({ status, open, onToggle }) {
       </p>
     )
   }
-  const { recipients, notified_count: notifiedCount, viewed_count: viewedCount } = status
+  const {
+    recipients,
+    notified_count: notifiedCount,
+    viewed_count: viewedCount,
+    email_sent_count: emailSentCount = 0,
+  } = status
+  const outstanding = Math.max((recipients?.length || 0) - emailSentCount, 0)
   return (
     <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-700">
       <button
@@ -1247,25 +1290,71 @@ function CirculationStatusPanel({ status, open, onToggle }) {
         {t('agenda.workflow_opened_count', { viewed: viewedCount, notified: notifiedCount })}
         {open ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
       </button>
+
+      {outstanding > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-2 px-2.5 py-2 rounded-md bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/60">
+          <AlertTriangle size={13} className="text-amber-600 dark:text-amber-400 shrink-0" />
+          <span className="text-xs text-amber-800 dark:text-amber-200">
+            {t('agenda.workflow_email_outstanding', { count: outstanding })}
+          </span>
+          {onResend && (
+            <button
+              onClick={onResend}
+              disabled={resending}
+              className="ml-auto flex items-center gap-1 text-xs font-medium px-2.5 py-1 rounded-md bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50"
+            >
+              <Send size={12} />
+              {resending ? t('agenda.workflow_resend_email_busy') : t('agenda.workflow_resend_email')}
+            </button>
+          )}
+        </div>
+      )}
+
       {open && (
         <ul className="mt-2 space-y-1">
           {recipients.map(r => (
-            <li key={r.id} className="flex items-center justify-between text-xs px-2.5 py-1.5 rounded-md bg-slate-50 dark:bg-slate-800/60">
+            <li key={r.id} className="flex items-center justify-between gap-3 text-xs px-2.5 py-1.5 rounded-md bg-slate-50 dark:bg-slate-800/60">
               <span className="text-slate-700 dark:text-slate-300">{r.name}</span>
-              {r.viewed_at ? (
-                <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                  <Eye size={12} /> {t('agenda.workflow_viewed')}
-                </span>
-              ) : (
-                <span className="flex items-center gap-1 text-slate-400">
-                  <Mail size={12} /> {t('agenda.workflow_notified_not_viewed')}
-                </span>
-              )}
+              <span className="flex items-center gap-3 shrink-0">
+                <EmailStateChip state={r.email_state} title={r.email_error || ''} />
+                {r.viewed_at ? (
+                  <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+                    <Eye size={12} /> {t('agenda.workflow_viewed')}
+                  </span>
+                ) : (
+                  <span className="flex items-center gap-1 text-slate-400">
+                    {t('agenda.workflow_notified_not_viewed')}
+                  </span>
+                )}
+              </span>
             </li>
           ))}
         </ul>
       )}
     </div>
+  )
+}
+
+function EmailStateChip({ state, title }) {
+  const { t } = useTranslation()
+  if (state === 'sent') {
+    return (
+      <span className="flex items-center gap-1 text-slate-500 dark:text-slate-400" title={t('agenda.workflow_email_sent')}>
+        <Mail size={12} /> {t('agenda.workflow_email_sent')}
+      </span>
+    )
+  }
+  if (state === 'failed') {
+    return (
+      <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400" title={title}>
+        <MailWarning size={12} /> {t('agenda.workflow_email_failed')}
+      </span>
+    )
+  }
+  return (
+    <span className="flex items-center gap-1 text-slate-400" title={title}>
+      <Mail size={12} /> {t('agenda.workflow_email_pending')}
+    </span>
   )
 }
 

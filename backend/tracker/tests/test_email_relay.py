@@ -77,3 +77,58 @@ class SendTestEmailCommandTests(TestCase):
             from django.core import mail
             self.assertEqual(mail.outbox[0].to, ["x@example.com"])
         self.assertIn("smtp-relay.brevo.com", out.getvalue())
+
+
+class SendResultIsTruthfulTests(TestCase):
+    """A send that never left must not come back as a success.
+
+    send_templated_email used to hand its `fail_silently` straight to Django's
+    SMTP backend and then return True regardless. With the default
+    (fail_silently=True) a refused, timed-out or unreachable relay was
+    swallowed inside Django and reported to the caller as delivered — which is
+    how an evening agenda circulation reached nobody while the Agenda page
+    showed nine members notified.
+    """
+
+    def setUp(self):
+        from tracker.email_templates import seed_default_email_templates
+
+        seed_default_email_templates()
+
+    def _send(self, **kwargs):
+        from tracker.email_templates import send_templated_email
+
+        return send_templated_email(
+            slug="agenda_circulated",
+            to=["member@psc.gov.vu"],
+            context={"greeting": "Hello", "meeting_reference": "MTG-1", "meeting_date": "1 Jan"},
+            **kwargs,
+        )
+
+    def test_a_delivered_message_reports_true(self):
+        with mock.patch("django.core.mail.EmailMultiAlternatives.send", return_value=1):
+            self.assertTrue(self._send())
+
+    def test_an_unreachable_relay_reports_false(self):
+        with mock.patch(
+            "django.core.mail.EmailMultiAlternatives.send", side_effect=TimeoutError("timed out"),
+        ):
+            self.assertFalse(self._send())
+
+    def test_a_message_the_relay_never_accepted_reports_false(self):
+        # Django's SMTP backend returns 0 when it swallowed the failure itself.
+        with mock.patch("django.core.mail.EmailMultiAlternatives.send", return_value=0):
+            self.assertFalse(self._send())
+
+    def test_the_send_is_never_made_fail_silently(self):
+        with mock.patch("django.core.mail.EmailMultiAlternatives.send", return_value=1) as send:
+            self._send(fail_silently=True)
+        self.assertEqual(send.call_args.kwargs.get("fail_silently"), False)
+
+    def test_a_failure_is_reported_rather_than_raised(self):
+        # Callers passing fail_silently=False still read the outcome off the
+        # return value; raising would break the queued senders that retry.
+        with mock.patch(
+            "django.core.mail.EmailMultiAlternatives.send", side_effect=OSError("no route"),
+        ):
+            self.assertFalse(self._send(fail_silently=False))

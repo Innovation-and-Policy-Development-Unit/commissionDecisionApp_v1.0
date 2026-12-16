@@ -798,11 +798,11 @@ def _localized_slug(base_slug: str, lang: str) -> str:
 
 def notify_agenda_circulated(meeting) -> None:
     """Tell every Commission member + the Chairperson that an approved agenda has
-    been circulated. In-app + push notification, plus a templated email carrying
-    the agenda PDF (the digital equivalent of the hand-delivered copy) rendered
-    in that member's own preferred language. Also opens an AgendaCirculationReceipt
-    per member so the Secretary/Chairperson can see who has actually opened the
-    agenda before the sitting. Best-effort."""
+    been circulated. In-app + push notification right away, and one queued email
+    each carrying the agenda PDF (the digital equivalent of the hand-delivered
+    copy). Also opens an AgendaCirculationReceipt per member, which carries both
+    who has opened the agenda and whether their emailed copy actually left the
+    building — see send_agenda_circulated_email()."""
     import logging
     from django.utils import timezone
 
@@ -812,20 +812,11 @@ def notify_agenda_circulated(meeting) -> None:
     if not members:
         return
 
-    base = get_frontend_base_url()
     when = (
         timezone.localtime(timezone.now()).strftime("%d %B %Y")
         if meeting.date is None
         else meeting.date.strftime("%d %B %Y")
     )
-
-    # One PDF render per distinct language actually needed, not per member.
-    pdf_by_lang: dict[str, bytes | None] = {}
-
-    def _pdf_for(lang: str) -> bytes | None:
-        if lang not in pdf_by_lang:
-            pdf_by_lang[lang] = _render_agenda_pdf(meeting, lang=lang)
-        return pdf_by_lang[lang]
 
     for user in members:
         AgendaCirculationReceipt.objects.get_or_create(meeting=meeting, recipient=user)
@@ -841,30 +832,83 @@ def notify_agenda_circulated(meeting) -> None:
             ),
             link="/secretariat/agenda",
         )
-        email = (user.email or "").strip()
-        if email:
-            lang = getattr(getattr(user, "psc_profile", None), "preferred_language", "en") or "en"
-            pdf = _pdf_for(lang)
-            attachments = (
-                [(f"agenda_{(meeting.reference_number or 'meeting')}.pdf", pdf, "application/pdf")]
-                if pdf
-                else None
-            )
-            ctx = merge_recipient_context(
-                user,
-                meeting_reference=meeting.reference_number or "",
-                meeting_date=when,
-                agenda_url=f"{base}/secretariat/agenda",
-            )
-            send_templated_email(
-                slug=_localized_slug("agenda_circulated", lang),
-                to=[email], context=ctx, attachments=attachments,
-            )
+        if (user.email or "").strip():
+            queue_agenda_circulated_email(meeting.id, user.id)
 
     logging.getLogger("scdms.app").info(
         "AGENDA_CIRCULATED_NOTIFIED | meeting=%s | members=%d",
         meeting.reference_number, len(members),
     )
+
+
+def queue_agenda_circulated_email(meeting_id: int, user_id: int) -> None:
+    """Hand one member's copy of the circulated agenda to the queue.
+
+    Endorsing used to send all nine copies inline, inside the endorsement
+    request: each send held the request for the full SMTP timeout, and a
+    failure was swallowed, so an evening circulation could reach nobody while
+    the Chairperson was told the agenda had gone out. The queue retries, and
+    the receipt records what actually happened."""
+    from .tasks import queue_agenda_circulation_email
+
+    queue_agenda_circulation_email(meeting_id, user_id)
+
+
+def send_agenda_circulated_email(meeting, user) -> bool:
+    """Email one Commission member the endorsed agenda, PDF attached, and
+    record the outcome on their circulation receipt. Returns True when the
+    relay accepted it. Called from the queue (tasks.py), one member per task,
+    so a slow or dead relay cannot hold up the endorsement request."""
+    import logging
+
+    from django.utils import timezone
+
+    from .models import AgendaCirculationReceipt
+
+    log = logging.getLogger("scdms.app")
+    email = (user.email or "").strip()
+    receipt = AgendaCirculationReceipt.objects.filter(meeting=meeting, recipient=user).first()
+
+    def _record(sent: bool, error: str = "") -> bool:
+        if receipt is None:
+            return sent
+        receipt.email_attempts = (receipt.email_attempts or 0) + 1
+        receipt.email_error = "" if sent else (error or "Send failed")[:300]
+        if sent:
+            receipt.email_sent_at = timezone.now()
+        receipt.save(update_fields=["email_attempts", "email_error", "email_sent_at"])
+        return sent
+
+    if not email:
+        return _record(False, "No email address on the account")
+
+    when = _format_meeting_date(meeting)
+    lang = getattr(getattr(user, "psc_profile", None), "preferred_language", "en") or "en"
+    pdf = _render_agenda_pdf(meeting, lang=lang)
+    attachments = (
+        [(f"agenda_{(meeting.reference_number or 'meeting')}.pdf", pdf, "application/pdf")]
+        if pdf
+        else None
+    )
+    ctx = merge_recipient_context(
+        user,
+        meeting_reference=meeting.reference_number or "",
+        meeting_date=when,
+        agenda_url=f"{get_frontend_base_url()}/secretariat/agenda",
+    )
+    sent = send_templated_email(
+        slug=_localized_slug("agenda_circulated", lang),
+        to=[email], context=ctx, attachments=attachments,
+    )
+    if sent:
+        log.info(
+            "AGENDA_CIRCULATED_EMAIL_SENT | meeting=%s | to=%s", meeting.reference_number, email,
+        )
+    else:
+        log.warning(
+            "AGENDA_CIRCULATED_EMAIL_FAILED | meeting=%s | to=%s", meeting.reference_number, email,
+        )
+    return _record(sent, "The mail relay could not be reached")
 
 
 def notify_agenda_submitted_to_chairman(meeting) -> None:

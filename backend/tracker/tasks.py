@@ -370,6 +370,81 @@ def queue_pin_reset_email(token_id, base_url, to_email):
         send_pin_reset_email_task(token_id, base_url, to_email)
 
 
+# The endorsed agenda is a Commissioner's notice of the sitting, so losing it
+# to a dropped connection costs them their reading time. This host's outbound
+# connections are cut from about 5pm until the morning — SSH goes with them —
+# so an evening circulation cannot reach the relay at all: on 16 Dec 2026 all
+# nine copies of MTG-2026-003's agenda timed out and the failures were
+# swallowed. Retries therefore have to outlast the whole block rather than give
+# up inside the hour, so they run hourly into the next morning.
+AGENDA_EMAIL_MAX_RETRIES = 20
+
+
+def _agenda_email_countdown(attempt: int) -> int:
+    """60s, 3m, 9m, 27m, then hourly — about 17 hours of trying in all, which
+    covers a 5pm circulation reaching the relay once the block lifts."""
+    return min(3600, 60 * (3 ** attempt))
+
+
+def _should_retry_agenda_email(task) -> bool:
+    """Whether a failed copy is worth queueing again.
+
+    Not when the task is being run inline because the broker is down: there is
+    no queue to retry on, and the exception would surface in the endorsement
+    request the Chairperson is waiting on.
+    """
+    request = getattr(task, "request", None)
+    if request is None or getattr(request, "called_directly", True):
+        return False
+    return (request.retries or 0) < AGENDA_EMAIL_MAX_RETRIES
+
+
+@shared_task(bind=True, max_retries=AGENDA_EMAIL_MAX_RETRIES)
+def send_agenda_circulation_email_task(self, meeting_id, user_id):
+    """One Commission member's copy of a circulated agenda."""
+    from django.contrib.auth.models import User
+
+    from .email_notify import send_agenda_circulated_email
+    from .models import Meeting
+
+    meeting = Meeting.objects.filter(pk=meeting_id).first()
+    user = User.objects.filter(pk=user_id).first()
+    if not meeting or not user:
+        return False
+
+    sent = send_agenda_circulated_email(meeting, user)
+    if sent:
+        return True
+
+    attempt = (getattr(getattr(self, "request", None), "retries", 0) or 0)
+    if _should_retry_agenda_email(self):
+        countdown = _agenda_email_countdown(attempt)
+        app_log.warning(
+            "AGENDA_CIRCULATION_EMAIL_RETRY | meeting=%s | user=%s | attempt %s/%s | retrying in %ss",
+            meeting_id, user.username, attempt + 1, AGENDA_EMAIL_MAX_RETRIES, countdown,
+        )
+        raise self.retry(countdown=countdown)
+    app_log.error(
+        "AGENDA_CIRCULATION_EMAIL_GAVE_UP | meeting=%s | user=%s | %s attempt(s) | "
+        "the Secretary can send it again from the Agenda page",
+        meeting_id, user.username, attempt + 1,
+    )
+    return False
+
+
+def queue_agenda_circulation_email(meeting_id, user_id):
+    """Queue one agenda copy; send it inline if the broker is down (with no
+    retries to lean on, an inline attempt is better than nothing)."""
+    try:
+        send_agenda_circulation_email_task.delay(meeting_id, user_id)
+    except Exception as exc:
+        app_log.warning(
+            "AGENDA_CIRCULATION_EMAIL_QUEUE_FALLBACK | meeting=%s | user=%s | %s",
+            meeting_id, user_id, exc,
+        )
+        send_agenda_circulation_email_task(meeting_id, user_id)
+
+
 @shared_task
 def send_submission_ready_for_manager_email(submission_id, assignee_id, manager_ids):
     """Email the unit manager(s) after a principal/senior hands a submission
